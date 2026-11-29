@@ -100,6 +100,8 @@ const auth = () => createTracerAuth({
   baseURL: "http://localhost:3000",
 });
 
+const rankCheckRequests: string[] = [];
+
 function handler() {
   return createWorkspacesHandler({
     auth: auth(),
@@ -110,6 +112,7 @@ function handler() {
     masterKey,
     integrations: (orgId) => createIntegrations({ database: database!, organizationId: orgId, twilio: fakeTwilio, masterKey }),
     baseURL: "http://localhost:3000",
+    requestRankCheck: async (siteId) => { rankCheckRequests.push(siteId); },
   });
 }
 
@@ -320,6 +323,19 @@ describe.sequential("Site Keywords and Service Area", () => {
     expect(structuredRequests).toHaveLength(1);
   });
 
+  it("starts a rank check for the linked Site when an Operator presses Check Rankings, and refuses a Client Viewer", async () => {
+    rankCheckRequests.length = 0;
+    const operatorCookie = await signIn("operator@example.com");
+    const requested = await json(send(operatorCookie, "POST", "workspace-a/site/rankings/check"));
+    expect(requested.response.status).toBe(202);
+    expect(requested.body).toEqual({ checkRequested: true });
+    expect(rankCheckRequests).toEqual(["site-pocatello"]);
+    expect((await json(send(operatorCookie, "POST", "workspace-c/site/rankings/check"))).response.status).toBe(404);
+    const viewerCookie = await signIn("viewer@example.com");
+    expect((await json(send(viewerCookie, "POST", "workspace-a/site/rankings/check"))).response.status).toBe(403);
+    expect(rankCheckRequests).toEqual(["site-pocatello"]);
+  });
+
   it("lets a Client Viewer read Keywords and Search inside a granted Workspace but never edit them", async () => {
     const cookie = await signIn("viewer@example.com");
     const keywords = await json(send(cookie, "GET", "workspace-a/site/keywords"));
@@ -389,5 +405,20 @@ describe.sequential("Site Keywords and Service Area", () => {
     expect(search?.checkedAt).toBe(now.toISOString());
     expect(search?.score).toBe(35);
     expect(search?.trend.at(-1)).toEqual({ day: "2026-10-21", score: 35 });
+  });
+
+  it("compares a weekly check against the newest check at least seven days older, and shows no change without one", async () => {
+    const now = new Date("2026-11-30T09:00:00Z");
+    await database!.query("delete from keyword_rank_day where site_keyword_id = $1", [keywordIds.elsewhere]);
+    await database!.query(
+      `insert into keyword_rank_day (id, site_keyword_id, day, position, ranking_url, top_results, checked_at) values
+         ('weekly-1', $1, '2026-11-16', 9, null, '[]'::jsonb, '2026-11-16T08:29:00Z'),
+         ('manual-1', $1, '2026-11-26', 6, null, '[]'::jsonb, '2026-11-26T15:00:00Z')`,
+      [keywordIds.elsewhere],
+    );
+    const elsewhere = () => siteSearch(database!, "site-st-george", "America/Denver", now).then((search) => search?.keywords.find((keyword) => keyword.id === keywordIds.elsewhere));
+    expect(await elsewhere()).toMatchObject({ position: 6, change7d: 3 });
+    await database!.query("delete from keyword_rank_day where id = 'weekly-1'");
+    expect(await elsewhere()).toMatchObject({ position: 6, change7d: null });
   });
 });

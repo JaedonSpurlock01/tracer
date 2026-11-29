@@ -23,6 +23,7 @@ import { createIntegrationsHandler } from "@/data/integrations-handler";
 import { checkRankings } from "@/data/rank-check";
 import { sitePreviewObjectsFromBinding } from "@/data/site-preview";
 import { syncSites } from "@/data/site-sync";
+import { checkSiteUptime, createMemoryUptimeObjects } from "@/data/site-uptime";
 import { withTracerRuntime } from "@/data/tracer-runtime";
 import { createRuntimeTwilioClient } from "@/data/twilio-runtime";
 
@@ -38,19 +39,25 @@ async function handle(request: Request): Promise<Response> {
       cloudflare,
       dataforseo,
       syncSitesLocally: isE2eCloudflareFake() && masterKey
-        ? (organizationId) => syncSites({
-            database: runtime.database,
-            cloudflare,
-            objects: runtime.recordingBucket ? sitePreviewObjectsFromBinding(runtime.recordingBucket) : undefined,
-            masterKey,
-            fetch: createE2eSiteCheckFetch(),
-            now: new Date(),
-            organizationId,
-          })
+        ? async (organizationId) => {
+            const uptime = createMemoryUptimeObjects();
+            const result = await syncSites({
+              database: runtime.database,
+              cloudflare,
+              objects: runtime.recordingBucket ? sitePreviewObjectsFromBinding(runtime.recordingBucket) : undefined,
+              uptime,
+              masterKey,
+              now: new Date(),
+              organizationId,
+            });
+            await checkSiteUptime({ objects: uptime, fetch: createE2eSiteCheckFetch(), now: new Date(), openDatabase: () => runtime.database });
+            return result;
+          }
         : undefined,
       checkRankingsLocally: isE2eDataForSeoFake() && masterKey
         ? (organizationId) => checkRankings({ database: runtime.database, dataforseo, masterKey, now: new Date(), organizationId })
         : undefined,
+      requestSiteSync: runtime.onDemandRuns ? (organizationId) => runtime.onDemandRuns!.requestSiteSync(organizationId, new Date()) : undefined,
     })(request);
   });
 }

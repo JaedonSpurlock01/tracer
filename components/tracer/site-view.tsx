@@ -362,13 +362,29 @@ function changeLabel(change: number): string {
 
 function SearchPanel({ workspace, search, operator, pending, onRetry }: { workspace: WorkspaceRecord; search: SiteSearch | null; operator: boolean; pending: boolean; onRetry: () => void }) {
   const zone = workspace.reportingTimezone;
+  const check = useAction();
+
+  function checkRankings() {
+    return check.run(async () => {
+      const response = await mutationFetch(`/api/workspaces/${workspace.id}/site/rankings/check`, { method: "POST" }).catch(() => null);
+      return response?.ok ? { message: "Rankings check started. New positions appear within a few minutes." } : { error: "The rankings check could not start." };
+    });
+  }
+
   return (
     <Panel title="Search">
       <div className="flex flex-col gap-3 p-4">
-        <p className="text-xs text-muted-foreground">
-          {search?.serviceArea.locationName || search?.serviceArea.city ? `Search Visibility from ${search.serviceArea.locationName?.split(",").join(", ") ?? [search.serviceArea.city, search.serviceArea.region, search.serviceArea.country].filter(Boolean).join(", ")}` : "Search Visibility"}
-          {search?.checkedAt ? ` · Checked ${formatCallDate(search.checkedAt, zone)}` : ""}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-muted-foreground">
+            {search?.serviceArea.locationName || search?.serviceArea.city ? `Search Visibility from ${search.serviceArea.locationName?.split(",").join(", ") ?? [search.serviceArea.city, search.serviceArea.region, search.serviceArea.country].filter(Boolean).join(", ")}` : "Search Visibility"}
+            {search?.checkedAt ? ` · Checked ${formatCallDate(search.checkedAt, zone)}` : ""}
+          </p>
+          {operator ? (
+            <ActionButton type="button" variant="outline" size="sm" action={check} onClick={() => void checkRankings()}>
+              Check Rankings
+            </ActionButton>
+          ) : null}
+        </div>
       {search === null ? (
         <RegionRetry message="Search rankings are unavailable." pending={pending} onRetry={onRetry} />
       ) : search.checkedAt === null ? (
@@ -376,7 +392,7 @@ function SearchPanel({ workspace, search, operator, pending, onRetry }: { worksp
           <p className="text-muted-foreground">No rankings yet</p>
           {operator ? (
             <p>
-              {search.keywords.length === 0 ? "Add " : "The daily check runs at 06:41 UTC. Edit "}
+              {search.keywords.length === 0 ? "Add " : "The weekly check runs Mondays at 08:29 UTC, or press Check Rankings. Edit "}
               <Link className="underline" href={`/workspaces/${workspace.id}/settings/site`} prefetch>
                 Keywords
               </Link>

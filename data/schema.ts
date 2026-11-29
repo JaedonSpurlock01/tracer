@@ -886,6 +886,7 @@ export const siteChecks = pgTable(
     responseMs: integer("response_ms"),
     ok: boolean().notNull(),
     error: text(),
+    checkCount: integer("check_count").notNull().default(1),
   },
   (table) => [index("site_check_site_checked_at_idx").on(table.siteId, table.checkedAt.desc())],
 );

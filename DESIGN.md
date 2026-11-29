@@ -735,7 +735,7 @@ Largest Contentful Paint, Interaction to Next Paint, and Cumulative Layout Shift
 
 ### Search (M21)
 
-Beside Performance: the Search Visibility score as `42` with a muted `/100` (`No score yet` without one), a 30-day sparkline, and a table of Keywords with weight, position, and 7-day change (a success Badge up, a destructive Badge down, a muted `0`, and nothing when there is no comparison). A Keyword without a position reads `Not ranking`, `Not checked`, or `Check failed`. Before the first rank check the panel reads `No rankings yet`, with a Keywords link for Operators. Before M21 ships the panel is omitted, never shown empty.
+Beside Performance: the Search Visibility score as `42` with a muted `/100` (`No score yet` without one), a 30-day sparkline, and a table of Keywords with weight, position, and 7-day change (a success Badge up, a destructive Badge down, a muted `0`, and nothing when there is no comparison). A Keyword without a position reads `Not ranking`, `Not checked`, or `Check failed`. The 7-day change compares the latest check with the newest check at least seven days older, since checks run weekly. Operators get a `Check Rankings` outline button at the right of the caption row, the Hosting panel's pattern, which starts a check for this Site and confirms `Rankings check started. New positions appear within a few minutes.` beside it. Before the first rank check the panel reads `No rankings yet`, with a Keywords link for Operators. Before M21 ships the panel is omitted, never shown empty.
 
 ### Deal and cost (M22, Operator only)
 
@@ -1234,7 +1234,7 @@ Integrations is visible to Operators only. R2, Hyperdrive, OpenAI, Trigger.dev, 
 
 ### Cloudflare
 
-The Cloudflare detail holds Connect (Account ID and API token, with a link to Cloudflare's token page and the four permissions the token needs listed), then once connected the account identifier, Connected by and time, Last verified, Test, Rotate Token, Disconnect (blocked while any Site Link is open, with the count), Last sync time with an Operator Sync now action, and a Sites table: preview thumbnail, primary hostname, Site Health Badge, last deployment, 30-day visits, and `Linked to <Workspace>` or `Not linked`. Workers without a custom domain never appear.
+The Cloudflare detail holds Connect (Account ID and API token, with a link to Cloudflare's token page and the four permissions the token needs listed), then once connected the account identifier, Connected by and time, Last verified, Test, Rotate Token, Disconnect (blocked while any Site Link is open, with the count), Last sync time with an Operator Sync now action (it discovers Sites at once and starts the full sync; the confirmation reads `Found N Sites. Traffic, deployments, and previews are syncing now.`), and a Sites table: preview thumbnail, primary hostname, Site Health Badge, last deployment, 30-day visits, and `Linked to <Workspace>` or `Not linked`. Workers without a custom domain never appear.
 
 Below the Sites Panel, the Forms key Panel (M23) holds the Organization's one Forms key: `Generated <date>` or `No key yet`, Generate or Rotate revealing the new key once in Geist Mono beside Copy with one line to set it once as `TRACER_FORM_KEY` in the site repository's deploy environment, and Revoke behind a confirmation. Every Site posts the same key with its hostname.
 

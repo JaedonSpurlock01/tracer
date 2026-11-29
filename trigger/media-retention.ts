@@ -14,8 +14,8 @@
  *  Registration stays thin so the sweep is tested as an ordinary function.
  *  Expiry is measured in months, so a daily cadence removes content within
  *  a day of expiry with one short database wake-up, and a Recording whose
- *  cleanup failed is retried the next day. The minute is offset from the
- *  other sweeps. It uses the same bucket-scoped R2 token as the Recording
+ *  cleanup failed is retried the next day. It runs at 08:29 UTC, the one
+ *  minute every scheduled task shares. It uses the same bucket-scoped R2 token as the Recording
  *  workflows, whose Object Write permission covers deletes, and the same
  *  Twilio credential master key and REST client as the transfer task.
  *

@@ -1,0 +1,1 @@
+ALTER TABLE "site_check" ADD COLUMN "check_count" integer DEFAULT 1 NOT NULL;

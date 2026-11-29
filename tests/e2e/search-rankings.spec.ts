@@ -68,15 +68,13 @@ test.describe.serial("Search rankings", () => {
     }
     await expect(keywords.getByText("2 of 25 Keywords")).toBeVisible();
 
-    const result = await page.evaluate(async () => {
-      const response = await fetch("/api/integrations/dataforseo/check", { method: "POST" });
-      return { status: response.status, body: (await response.json()) as { checked: number; failed: number } };
-    });
-    expect(result.status).toBe(200);
-    expect(result.body.failed).toBe(0);
-    expect(result.body.checked).toBeGreaterThanOrEqual(2);
-
     await page.goto(`/workspaces/${workspaceId}/site`);
+    const pending = page.getByRole("region", { name: "Search" });
+    await expect(pending.getByText("No rankings yet")).toBeVisible();
+    await pending.getByRole("button", { name: "Check Rankings" }).click();
+    await expect(pending.getByRole("status")).toHaveText("Rankings check started. New positions appear within a few minutes.");
+
+    await page.reload();
     const search = page.getByRole("region", { name: "Search" });
     await expect(search.getByText("73", { exact: true }).first()).toBeVisible();
     await expect(search.getByText("/100")).toBeVisible();

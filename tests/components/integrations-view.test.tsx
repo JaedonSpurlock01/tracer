@@ -626,6 +626,19 @@ describe("IntegrationsView", () => {
     expect(fetch).toHaveBeenCalledWith("/api/integrations/cloudflare/sync", expect.objectContaining({ method: "POST" }));
   });
 
+  it("says the full Site sync has started when Sync now asks Trigger.dev for it", async () => {
+    const fetch = fetchStub({
+      ...responseRoutes({ providers: cloudflareConnectedProviders, cloudflare: cloudflareConnected }),
+      "GET /api/integrations": [{ body: { providers: cloudflareConnectedProviders, twilio: null, cloudflare: cloudflareConnected, sites } }],
+      "GET /api/integrations/cloudflare/sites": [{ body: { sites } }],
+      "POST /api/integrations/cloudflare/sync": { body: { siteCount: 2, syncedAt: cloudflareConnected.lastSyncedAt, syncRequested: true } },
+    });
+    vi.stubGlobal("fetch", fetch);
+    render(<IntegrationsView initial={initialData({ providers: cloudflareConnectedProviders, cloudflare: cloudflareConnected, sites })} provider="cloudflare" />);
+    fireEvent.click(within(detail("Cloudflare")).getByRole("button", { name: "Sync now" }));
+    expect(await screen.findByText("Found 2 Sites. Traffic, deployments, and previews are syncing now.")).toBeVisible();
+  });
+
   it("rotates the Cloudflare token and reports blocked disconnects with the open Site Link count", async () => {
     const fetch = fetchStub({
       ...responseRoutes({ providers: cloudflareConnectedProviders, cloudflare: cloudflareConnected }),

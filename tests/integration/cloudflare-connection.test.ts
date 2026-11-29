@@ -89,6 +89,8 @@ const auth = () => createTracerAuth({
   baseURL: "http://localhost:3000",
 });
 
+const siteSyncRequests: string[] = [];
+
 function handler(overrides: { masterKey?: string } = {}) {
   return createIntegrationsHandler({
     auth: auth(),
@@ -100,6 +102,7 @@ function handler(overrides: { masterKey?: string } = {}) {
     email: { async send(message) { messages.push(message); return { messageId: `email-${messages.length}` }; } },
     emailFrom: "auth@example.com",
     allowedRecipients: new Set(["operator@example.com"]),
+    requestSiteSync: async (organizationId) => { siteSyncRequests.push(organizationId); },
   });
 }
 
@@ -184,8 +187,10 @@ describe.sequential("Organization Cloudflare connection", () => {
       { script_name: "idaho-falls-solar-installation", primary_hostname: "idahofallssolarinstallation.com", hostnames: "1" },
       { script_name: "solar-panel-sites", primary_hostname: "carsoncitysolarinstallation.com", hostnames: "1" },
     ]);
+    expect(siteSyncRequests).toEqual([organizationId]);
     const duplicate = await json(post(cookie, "cloudflare/connect", { accountId, apiToken: firstToken }));
     expect(duplicate.response.status).toBe(409);
+    expect(siteSyncRequests).toEqual([organizationId]);
   });
 
   it("reports the Cloudflare connection in provider health and the overview", async () => {
@@ -305,6 +310,15 @@ describe.sequential("Organization Cloudflare connection", () => {
     expect(restored.rows[0]).toEqual({ removed_at: null, count: "6" });
     const overview = await json(new Request("http://localhost:3000/api/integrations", { headers: { cookie } }));
     expect(overview.body.cloudflare).toMatchObject({ lastSyncedAt: synced.body.syncedAt === undefined ? expect.any(String) : expect.any(String), siteCount: 6 });
+  });
+
+  it("starts the full Site sync for the Organization when an Operator presses Sync", async () => {
+    const cookie = await signIn("operator@example.com");
+    siteSyncRequests.length = 0;
+    const synced = await json(post(cookie, "cloudflare/sync"));
+    expect(synced.response.status).toBe(200);
+    expect(synced.body).toMatchObject({ siteCount: 6, syncRequested: true });
+    expect(siteSyncRequests).toEqual([organizationId]);
   });
 
   it("blocks disconnect while a Site Link is open and removes the credential afterwards", async () => {

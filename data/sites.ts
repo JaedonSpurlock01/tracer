@@ -200,7 +200,7 @@ const linkedSiteQuery = `
                                                      'deployedAt', to_char(r.deployed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
                                    order by r.deployed_at desc)
                      from (select version_id, source, author_email, deployed_at from site_deployment where site_id = s.id order by deployed_at desc limit 10) r), '[]'::json) as deployments,
-         (select json_build_object('checks', count(*), 'okChecks', count(*) filter (where ok), 'medianResponseMs', percentile_cont(0.5) within group (order by response_ms))
+         (select json_build_object('checks', coalesce(sum(check_count), 0), 'okChecks', coalesce(sum(check_count) filter (where ok), 0), 'medianResponseMs', percentile_cont(0.5) within group (order by response_ms))
             from site_check where site_id = s.id and checked_at >= now() - interval '30 days') as uptime,
          p.object_key as preview_object_key, p.version_id as preview_version_id, p.captured_at as preview_captured_at,
          k.checked_at as check_checked_at, k.ok as check_ok, k.status_code as check_status_code, k.response_ms as check_response_ms,
