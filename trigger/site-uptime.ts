@@ -13,7 +13,9 @@
  *  function. The database connection is opened only when there is a row
  *  to write, so an hour where every Site answers leaves the Neon compute
  *  asleep. Minute 29 lines the 08:29 run up with the minute every other
- *  scheduled task shares. The list and the last results live in the
+ *  scheduled task shares, and the 1-minute window overrides Trigger.dev's
+ *  default 60-minute window for hourly schedules so that run still starts
+ *  while the compute is awake. The list and the last results live in the
  *  Recordings bucket through the same bucket-scoped R2 token as the Site
  *  sync.
  *
@@ -34,7 +36,7 @@ import { requiredEnvironment, taskDatabase } from "@/trigger/environment";
 
 export const siteUptime = schedules.task({
   id: "site-uptime",
-  cron: "29 * * * *",
+  cron: { pattern: "29 * * * *", window: "1m" },
   run: async (payload) => {
     let database: Database | undefined;
     try {
