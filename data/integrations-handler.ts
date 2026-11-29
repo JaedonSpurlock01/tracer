@@ -10,8 +10,10 @@
  *
  * @remarks
  *  Error responses contain provider-safe details and never return credentials.
- *  The Cloudflare sync route discovers Sites only; the hourly `site-sync`
- *  task records traffic, deployments, checks, and previews. A local full
+ *  The Cloudflare sync route discovers Sites at once and asks Trigger.dev
+ *  to run the full Site sync for the Organization, which records traffic,
+ *  deployments, and previews between the weekly `site-sync` runs; a new
+ *  connection asks for the same run so its Sites need not wait a week. A local full
  *  sync runner is passed in only by the non-production E2E fake so the
  *  Site page can be exercised without Trigger.dev, and likewise a local
  *  rank check runner so the Search panel can be exercised against the
@@ -53,6 +55,7 @@ export interface IntegrationsHandlerOptions {
   allowedRecipients: ReadonlySet<string>;
   syncSitesLocally?: (organizationId: string) => Promise<SiteSyncResult>;
   checkRankingsLocally?: (organizationId: string) => Promise<RankCheckResult>;
+  requestSiteSync?: (organizationId: string) => Promise<void>;
 }
 
 function response(body: unknown, status = 200): Response {
@@ -185,7 +188,9 @@ export function createIntegrationsHandler(options: IntegrationsHandlerOptions): 
       if (request.method === "POST" && route === "cloudflare/connect") {
         const body = await readBody(request);
         if (typeof body.accountId !== "string" || typeof body.apiToken !== "string") throw new IntegrationsError("invalid_input");
-        return response({ connection: await integrations.connectCloudflare({ accountId: body.accountId, apiToken: body.apiToken, actorUserId: actor.userId }) }, 201);
+        const connection = await integrations.connectCloudflare({ accountId: body.accountId, apiToken: body.apiToken, actorUserId: actor.userId });
+        await options.requestSiteSync?.(actor.organizationId).catch((error: unknown) => console.error("Site sync request after connect failed", error));
+        return response({ connection }, 201);
       }
       if (request.method === "POST" && route === "cloudflare/test") {
         return response({ connection: await integrations.testCloudflare() });
@@ -201,8 +206,10 @@ export function createIntegrationsHandler(options: IntegrationsHandlerOptions): 
       }
       if (request.method === "POST" && route === "cloudflare/sync") {
         const discovery = await integrations.syncSites();
-        if (!options.syncSitesLocally) return response(discovery);
-        return response({ ...discovery, sync: await options.syncSitesLocally(actor.organizationId) });
+        if (options.syncSitesLocally) return response({ ...discovery, sync: await options.syncSitesLocally(actor.organizationId) });
+        if (!options.requestSiteSync) return response(discovery);
+        await options.requestSiteSync(actor.organizationId);
+        return response({ ...discovery, syncRequested: true });
       }
       if (request.method === "GET" && route === "twilio/numbers") {
         return response({ numbers: await integrations.listTwilioNumbers() });

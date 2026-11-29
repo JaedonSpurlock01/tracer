@@ -130,7 +130,7 @@ function integrationsHandler(options: { local?: boolean } = {}) {
       ? {
           syncSitesLocally: async (orgId: string) => {
             fullSyncRuns.push(orgId);
-            return syncSites({ database: database!, cloudflare, objects: sitePreviewObjectsFromBinding(binding), masterKey, fetch: async () => new Response("", { status: 200 }), now: new Date(), organizationId: orgId });
+            return syncSites({ database: database!, cloudflare, objects: sitePreviewObjectsFromBinding(binding), masterKey, now: new Date(), organizationId: orgId });
           },
         }
       : {}),
@@ -273,7 +273,6 @@ describe.sequential("Site preview routes", () => {
     expect(full.status).toBe(200);
     expect(await full.json()).toEqual({ siteCount: 6, syncedAt: expect.any(String), sync: { sites: 6, synced: 6, failed: 0 } });
     expect(fullSyncRuns).toEqual([organizationId]);
-    expect((await database!.query("select count(*)::int as count from site_check")).rows[0].count).toBe(6);
     expect((await database!.query("select count(distinct site_id)::int as count from site_metric_day")).rows[0].count).toBe(6);
   });
 });

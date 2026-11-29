@@ -17,7 +17,7 @@
  *  Site and force a preview capture with Refresh Preview. Reads the Site's
  *  Service Area, Keywords, and Search read model for any reader of the
  *  Workspace, and lets an Operator set the Service Area and add, reweight,
- *  and remove Keywords. Lets an Operator record the Site's Domain renewal
+ *  and remove Keywords, and start a rank check with Check Rankings. Lets an Operator record the Site's Domain renewal
  *  and create, edit, and end the Workspace's Deal, and read and save the
  *  Workspace's Business with a city lookup through the Places client;
  *  Client Viewers get 403 on every Deal, Business, Places, and Domain
@@ -100,6 +100,8 @@ export interface WorkspacesHandlerOptions {
   twilioMedia?: TwilioRecordingMedia;
   recordingTranscription?: RecordingProcessing;
   recordingLeadAssessment?: RecordingProcessing;
+  /** Starts a rank check for one Site on an Operator's Check Rankings; without it the request answers 503. */
+  requestRankCheck?: (siteId: string) => Promise<void>;
 }
 
 function response(body: unknown, status = 200): Response {
@@ -472,6 +474,13 @@ export function createWorkspacesHandler(options: WorkspacesHandlerOptions): (req
           const body = await readBody(request);
           return response({ deal: await deals.end(dealMatch[1], { workspaceId: id, endedOn: body.endedOn }) });
         }
+      }
+      if (request.method === "POST" && subroute === "site/rankings/check") {
+        const linked = await createSites(options.database, actor).findLinked(id);
+        if (!linked) throw new WorkspacesError("not_found");
+        if (!options.requestRankCheck) return response({ error: "provider_unavailable" }, 503);
+        await options.requestRankCheck(linked.id);
+        return response({ checkRequested: true }, 202);
       }
       if (request.method === "POST" && subroute === "site/preview/refresh") {
         const sites = createSites(options.database, actor);

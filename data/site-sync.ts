@@ -1,32 +1,33 @@
 /**
  * -------------------------------------------------------------------------
  * @file   site-sync.ts
- * @brief  Syncs every connected Site's deployments, traffic, and uptime.
+ * @brief  Syncs every connected Site's deployments, traffic, and preview.
  *
  * @description
  *  For every Organization with a Cloudflare connection, discovers Sites,
  *  then for each Site that is not removed records its ten newest Worker
- *  deployments and the live version, upserts per-day traffic for today
- *  and yesterday in UTC (or the last 30 days when the Site has no metric
- *  day yet), fetches the apex URL for an uptime check, captures a preview
- *  when the live deployment changed or the newest preview is older than a
- *  day, writes each Site's outcome on the Site (the sync time, and the
- *  stage and reason when it failed), and stamps the connection's last sync
- *  time only when at least one Site synced, so a run where every Site
- *  failed never looks healthy.
+ *  deployments and the live version, upserts per-day traffic from the
+ *  newest stored day (or yesterday, whichever is earlier) through today in
+ *  UTC, capped at the last 30 days, captures a preview when the live
+ *  deployment changed or the newest preview is older than a day, writes
+ *  each Site's outcome on the Site (the sync time, and the stage and
+ *  reason when it failed), and stamps the connection's last sync time only
+ *  when at least one Site synced, so a run where every Site failed never
+ *  looks healthy. It then writes the list of Sites the hourly uptime
+ *  checks read.
  *
  * @remarks
+ *  The sync runs weekly and when an Operator presses Sync, so the traffic
+ *  window starts at the newest stored day to lose no day between runs.
  *  Every write is an upsert keyed by Site and day or version, so a rerun
- *  within the hour changes nothing but the synced time and adds one more
- *  check. One Site's failure is counted, written on that Site, and never
- *  stops the others, and a discovery failure still syncs the Sites already
- *  stored. An unreadable credential fails each Site at its first stage and
- *  is recorded on the connection, so the Integrations page and the Site
- *  page both say so. Provider errors
+ *  changes nothing but the synced time. One Site's failure is counted,
+ *  written on that Site, and never stops the others, and a discovery
+ *  failure still syncs the Sites already stored. An unreadable credential
+ *  fails each Site at its first stage and is recorded on the connection,
+ *  so the Integrations page and the Site page both say so. Provider errors
  *  go through the connection's credential wrapper so the Integrations page
- *  shows the failure. The uptime check reads headers only, aborts after 10
- *  seconds, and records an unreachable host as a failed check with the
- *  error message rather than a thrown error. The preview runs inside the
+ *  shows the failure. Uptime is checked hourly by `data/site-uptime.ts`
+ *  without the database rather than here. The preview runs inside the
  *  sync rather than as its own task because a capture is one request.
  *
  * @see
@@ -34,6 +35,7 @@
  *  data/site-preview.ts
  *  data/cloudflare-connection.ts
  *  data/cloudflare-client.ts
+ *  data/site-uptime.ts
  *
  * @author Jaedon Spurlock
  * -------------------------------------------------------------------------
@@ -47,13 +49,14 @@ import type { CloudflareClient, CloudflareCredential, CloudflareDailyTraffic } f
 import { createCloudflareConnection, type CloudflareConnection } from "@/data/cloudflare-connection";
 import { IntegrationsError } from "@/data/integrations-error";
 import { captureSitePreview, previewNeedsRefresh, type SitePreviewObjects } from "@/data/site-preview";
+import { writeUptimeTargets, type UptimeObjects } from "@/data/site-uptime";
 
 export interface SiteSyncDeps {
   database: Database;
   cloudflare: CloudflareClient;
   objects?: SitePreviewObjects;
+  uptime?: UptimeObjects;
   masterKey: string;
-  fetch?: typeof fetch;
   now: Date;
   organizationId?: string;
 }
@@ -66,14 +69,13 @@ export interface SiteSyncResult {
 
 export const siteSyncDeploymentLimit = 10;
 export const siteSyncBackfillDays = 30;
-export const siteCheckTimeoutMs = 10_000;
 
 type SyncSiteRow = {
   id: string;
   script_name: string;
   primary_hostname: string;
   rum_site_tag: string | null;
-  has_metrics: boolean;
+  newest_metric_day: string | null;
 };
 
 function utcDay(at: Date): string {
@@ -113,28 +115,12 @@ async function upsertMetricDay(database: Database, siteId: string, day: Cloudfla
 
 async function recordTraffic(database: Database, cloudflare: CloudflareClient, credential: CloudflareCredential, site: SyncSiteRow, now: Date): Promise<void> {
   const today = utcDay(now);
-  const fromDate = addCalendarDays(today, site.has_metrics ? -1 : -(siteSyncBackfillDays - 1));
+  const yesterday = addCalendarDays(today, -1);
+  const earliest = addCalendarDays(today, -(siteSyncBackfillDays - 1));
+  const newest = site.newest_metric_day ?? earliest;
+  const fromDate = newest < earliest ? earliest : newest < yesterday ? newest : yesterday;
   const days = await cloudflare.fetchDailyTraffic(credential, { siteTag: site.rum_site_tag ?? "", scriptName: site.script_name, fromDate, toDate: today });
   for (const day of days) await upsertMetricDay(database, site.id, day, now);
-}
-
-async function recordCheck(database: Database, request: typeof fetch, site: SyncSiteRow, now: Date): Promise<void> {
-  const started = Date.now();
-  let statusCode: number | null = null;
-  let responseMs: number | null = null;
-  let error: string | null = null;
-  try {
-    const response = await request(`https://${site.primary_hostname}/`, { method: "GET", redirect: "follow", signal: AbortSignal.timeout(siteCheckTimeoutMs) });
-    responseMs = Date.now() - started;
-    statusCode = response.status;
-    await response.body?.cancel();
-  } catch (caught) {
-    error = caught instanceof Error ? caught.message : "Request failed";
-  }
-  await database.query(
-    "insert into site_check (id, site_id, checked_at, status_code, response_ms, ok, error) values ($1, $2, $3, $4, $5, $6, $7)",
-    [randomUUID(), site.id, now, statusCode, responseMs, statusCode !== null && statusCode < 400, error],
-  );
 }
 
 async function refreshPreview(deps: SiteSyncDeps, siteId: string): Promise<void> {
@@ -152,7 +138,7 @@ async function refreshPreview(deps: SiteSyncDeps, siteId: string): Promise<void>
   await captureSitePreview({ database: deps.database, cloudflare: deps.cloudflare, objects: deps.objects, masterKey: deps.masterKey, siteId, now: deps.now });
 }
 
-export type SiteSyncStage = "deployments" | "traffic" | "check" | "preview";
+export type SiteSyncStage = "deployments" | "traffic" | "preview";
 
 function failureReason(error: unknown): string {
   if (error instanceof IntegrationsError) return (error.detail ?? error.code).slice(0, 300);
@@ -168,8 +154,6 @@ async function syncSite(deps: SiteSyncDeps, connection: CloudflareConnection, si
       stage = "traffic";
       await recordTraffic(deps.database, deps.cloudflare, credential, site, deps.now);
     });
-    stage = "check";
-    await recordCheck(deps.database, deps.fetch ?? globalThis.fetch, site, deps.now);
     stage = "preview";
     await refreshPreview(deps, site.id);
     await deps.database.query("update site set last_sync_at = $2, last_sync_stage = null, last_sync_error = null, updated_at = $2 where id = $1", [site.id, deps.now]);
@@ -187,7 +171,7 @@ async function syncOrganization(deps: SiteSyncDeps, organizationId: string, resu
     console.error(`Site discovery failed for Organization ${organizationId}`, error);
   }
   const sites = await deps.database.query<SyncSiteRow>(
-    `select s.id, s.script_name, s.primary_hostname, s.rum_site_tag, exists (select 1 from site_metric_day m where m.site_id = s.id) as has_metrics
+    `select s.id, s.script_name, s.primary_hostname, s.rum_site_tag, (select max(m.day)::text from site_metric_day m where m.site_id = s.id) as newest_metric_day
        from site s where s.organization_id = $1 and s.removed_at is null order by s.primary_hostname, s.id`,
     [organizationId],
   );
@@ -215,5 +199,6 @@ export async function syncSites(deps: SiteSyncDeps): Promise<SiteSyncResult> {
   );
   const result: SiteSyncResult = { sites: 0, synced: 0, failed: 0 };
   for (const connection of connections.rows) await syncOrganization(deps, connection.organization_id, result);
+  if (deps.uptime) await writeUptimeTargets(deps.database, deps.uptime);
   return result;
 }

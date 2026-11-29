@@ -206,6 +206,15 @@ describe.sequential("Rank check", () => {
     expect((await rankStatus("kw-driveway")).at(-1)).toEqual({ day: utcDay(nextDay), check_status: "checked", failure_reason: null, matched_type: null });
   });
 
+  it("checks only the asked Site's live Keywords when an Operator presses Check Rankings", async () => {
+    queries.length = 0;
+    const later = new Date(nextDay.getTime() + 24 * 60 * 60 * 1000);
+    expect(await checkRankings({ database: runtime!, dataforseo, masterKey, now: later, siteId: "site-st-george" })).toEqual({ sites: 1, keywords: 1, checked: 1, failed: 0 });
+    expect(queries.map((entry) => entry.query.keyword)).toEqual(["asphalt paving st george"]);
+    expect(await rankDays("kw-st-george")).toHaveLength(3);
+    expect(await rankDays("kw-paving")).toHaveLength(2);
+  });
+
   it("stops cleanly for an Organization without a DataForSEO connection", async () => {
     queries.length = 0;
     expect(await check(nextDay, "solo")).toEqual({ sites: 0, keywords: 0, checked: 0, failed: 0 });

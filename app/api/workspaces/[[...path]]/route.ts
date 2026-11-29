@@ -17,8 +17,9 @@
  * -------------------------------------------------------------------------
  */
 import { createRuntimeCloudflareClient } from "@/data/cloudflare-runtime";
-import { createRuntimeDataForSeoClient } from "@/data/dataforseo-runtime";
+import { createRuntimeDataForSeoClient, isE2eDataForSeoFake } from "@/data/dataforseo-runtime";
 import { createPlacesClient } from "@/data/places-client";
+import { checkRankings } from "@/data/rank-check";
 import { sitePreviewObjectsFromBinding } from "@/data/site-preview";
 import { createTwilioRecordingMedia } from "@/data/twilio-client";
 import { createRuntimeTwilioClient } from "@/data/twilio-runtime";
@@ -27,20 +28,26 @@ import { createWorkspacesHandler } from "@/data/workspaces-handler";
 import { withTracerRuntime } from "@/data/tracer-runtime";
 
 async function handle(request: Request): Promise<Response> {
-  return withTracerRuntime((runtime) =>
-    createWorkspacesHandler({
+  return withTracerRuntime((runtime) => {
+    const dataforseo = createRuntimeDataForSeoClient();
+    const masterKey = runtime.masterKey;
+    const requestRankCheck = isE2eDataForSeoFake() && masterKey
+      ? async (siteId: string) => { await checkRankings({ database: runtime.database, dataforseo, masterKey, now: new Date(), siteId }); }
+      : runtime.onDemandRuns ? (siteId: string) => runtime.onDemandRuns!.requestRankCheck(siteId, new Date()) : undefined;
+    return createWorkspacesHandler({
       ...runtime,
       email: runtime.email,
       places: createPlacesClient(),
       twilio: createRuntimeTwilioClient(),
       twilioMedia: createTwilioRecordingMedia(),
       cloudflare: createRuntimeCloudflareClient(),
-      dataforseo: createRuntimeDataForSeoClient(),
+      dataforseo,
       sitePreviews: runtime.recordingBucket ? sitePreviewObjectsFromBinding(runtime.recordingBucket) : undefined,
       integrations: (organizationId) => createWorkspaceRoutingRuntimeParts(runtime, organizationId).integrations,
       baseURL: runtime.baseURL,
-    })(request),
-  );
+      requestRankCheck,
+    })(request);
+  });
 }
 
 export const GET = handle;

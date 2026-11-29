@@ -52,6 +52,7 @@ import { rememberE2eOtp } from "@/data/e2e-auth-fake";
 import { createTracerAuth, type TracerAuth } from "@/data/tracer-auth";
 import { type ProviderConfiguration } from "@/data/provider-health";
 import type { RecordingProcessing } from "@/data/recording";
+import { createTriggerOnDemandRuns, type OnDemandRuns } from "@/data/on-demand-runs";
 import { createTriggerRecordingProcessing, recordingLeadAssessmentTaskId, recordingTranscriptionTaskId } from "@/data/recording-processing";
 import type { StructuredResponder } from "@/data/openai-client";
 import { createRuntimeStructuredResponder } from "@/data/openai-runtime";
@@ -94,6 +95,8 @@ export interface TracerRuntime {
   recordingLeadAssessment: RecordingProcessing | undefined;
   recordingBucket: R2Bucket | undefined;
   reportGeneration: ReportGeneration | undefined;
+  /** Starts the Site sync or a rank check on an Operator's request; absent without a Trigger.dev key. */
+  onDemandRuns: OnDemandRuns | undefined;
   /** Structured output for request-time OpenAI use such as Suggest Keywords; absent without a key. */
   openai: StructuredResponder | undefined;
   /** Names the step the request is in, which a tracer.request.stalled line reports. */
@@ -225,6 +228,7 @@ export async function openTracerRuntime(): Promise<TracerRuntimeScope> {
       recordingLeadAssessment: triggerSecretKey ? createTriggerRecordingProcessing({ secretKey: triggerSecretKey, taskId: recordingLeadAssessmentTaskId }) : undefined,
       recordingBucket: bindings.R2,
       reportGeneration: createRuntimeReportGeneration(triggerSecretKey),
+      onDemandRuns: triggerSecretKey ? createTriggerOnDemandRuns({ secretKey: triggerSecretKey }) : undefined,
       openai: createRuntimeStructuredResponder(bindings.OPENAI_API_KEY ?? process.env.OPENAI_API_KEY),
       markPhase,
     };

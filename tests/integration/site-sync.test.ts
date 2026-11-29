@@ -38,6 +38,7 @@ import { masterKeyFingerprint } from "@/data/provider-credential";
 import { provisionRuntimeRole, runtimeRole } from "@/data/runtime-role";
 import type { SitePreviewObjects } from "@/data/site-preview";
 import { syncSites } from "@/data/site-sync";
+import { uptimeTargetsKey, type UptimeObjects } from "@/data/site-uptime";
 import { createSites } from "@/data/sites";
 
 const masterKey = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
@@ -118,17 +119,10 @@ const cloudflare: CloudflareClient = {
   },
 };
 
-const checked: string[] = [];
-const checkStatus = new Map<string, number | "unreachable">();
-const uptimeFetch: typeof fetch = async (input, init) => {
-  const url = String(input);
-  checked.push(url);
-  expect(init?.method).toBe("GET");
-  expect(init?.signal).toBeInstanceOf(AbortSignal);
-  const hostname = new URL(url).hostname;
-  const status = checkStatus.get(hostname) ?? 200;
-  if (status === "unreachable") throw new TypeError("fetch failed: getaddrinfo ENOTFOUND");
-  return new Response("<html></html>", { status });
+const uptimeStored = new Map<string, Uint8Array>();
+const uptime: UptimeObjects = {
+  async get(key) { return uptimeStored.get(key) ?? null; },
+  async put(key, body) { uptimeStored.set(key, body); },
 };
 
 const stored = new Map<string, Uint8Array>();
@@ -151,7 +145,7 @@ function operator(): Actor {
 }
 
 async function sync(now: Date, organizationId?: string) {
-  return syncSites({ database: runtime!, cloudflare, objects, masterKey, fetch: uptimeFetch, now, organizationId });
+  return syncSites({ database: runtime!, cloudflare, objects, uptime, masterKey, now, organizationId });
 }
 
 async function count(table: string, siteId: string): Promise<number> {
@@ -211,7 +205,7 @@ afterAll(async () => {
 });
 
 describe.sequential("Site sync", () => {
-  it("discovers Sites and backfills 30 days, deployments, an uptime check, and a preview on first sight", async () => {
+  it("discovers Sites and backfills 30 days, deployments, a preview, and the uptime list on first sight", async () => {
     expect(await sync(firstRun)).toEqual({ sites: 3, synced: 3, failed: 0 });
     const rows = await owner!.query<{ id: string; script_name: string; live_version_id: string | null; last_deployed_at: Date | null }>("select id, script_name, live_version_id, last_deployed_at from site order by script_name");
     for (const row of rows.rows) siteIds[row.script_name] = row.id;
@@ -225,9 +219,9 @@ describe.sequential("Site sync", () => {
     expect(trafficQueries).toContainEqual({ siteTag: "tag-paving", fromDate: addDays(utcDay(firstRun), -29), toDate: utcDay(firstRun) });
     const metric = (await owner!.query("select visits, page_views, requests, errors, top_paths, referrers, devices, lcp_ms, inp_ms, cls::text as cls, synced_at from site_metric_day where site_id = $1 and day = $2::date", [siteIds.paving, utcDay(firstRun)])).rows[0];
     expect(metric).toMatchObject({ visits: 12, page_views: 30, requests: 100, errors: 1, top_paths: [["/", 20], ["/services", 10]], referrers: [["", 8], ["www.google.com", 4]], devices: [["mobile", 9], ["desktop", 3]], lcp_ms: 1200, inp_ms: 80, cls: "0.020", synced_at: firstRun });
-    expect(checked).toEqual(expect.arrayContaining(["https://pocatelloasphaltpaving.com/", "https://pocatelloroofing.com/", "https://carsoncitysolar.com/"]));
-    const check = (await owner!.query("select checked_at, status_code, response_ms, ok, error from site_check where site_id = $1", [siteIds.paving])).rows;
-    expect(check).toEqual([{ checked_at: firstRun, status_code: 200, response_ms: expect.any(Number), ok: true, error: null }]);
+    const targets = JSON.parse(new TextDecoder().decode(uptimeStored.get(uptimeTargetsKey))) as Array<{ siteId: string; hostname: string }>;
+    expect(targets.map((target) => target.hostname)).toEqual(["carsoncitysolar.com", "pocatelloasphaltpaving.com", "pocatelloroofing.com"]);
+    expect(await count("site_check", siteIds.paving)).toBe(0);
     const previews = (await owner!.query<{ version_id: string; object_key: string; captured_at: Date; byte_size: number }>("select version_id, object_key, captured_at, byte_size from site_preview where site_id = $1", [siteIds.paving])).rows;
     expect(previews).toEqual([{ version_id: "paving-v2", object_key: `sites/${siteIds.paving}/preview-paving-v2-${firstRun.getTime()}.jpg`, captured_at: firstRun, byte_size: expect.any(Number) }]);
     expect(stored.get(previews[0].object_key)).toEqual(new TextEncoder().encode("jpeg:https://pocatelloasphaltpaving.com/:1"));
@@ -243,7 +237,6 @@ describe.sequential("Site sync", () => {
     expect(await metricDays(siteIds.paving)).toEqual(expectedDays([firstRun, secondRun]));
     expect((await owner!.query("select synced_at from site_metric_day where site_id = $1 and day = $2::date", [siteIds.paving, utcDay(secondRun)])).rows[0].synced_at).toEqual(secondRun);
     expect(await count("site_deployment", siteIds.paving)).toBe(2);
-    expect(await count("site_check", siteIds.paving)).toBe(2);
     expect(await count("site_preview", siteIds.paving)).toBe(1);
     expect(screenshots).toBe(3);
 
@@ -273,18 +266,10 @@ describe.sequential("Site sync", () => {
     expect(await count("site_preview", siteIds.paving)).toBe(4);
   });
 
-  it("records failed checks and keeps syncing the other Sites when one fails", async () => {
+  it("keeps syncing the other Sites when one fails", async () => {
     failingTraffic.add("paving");
-    checkStatus.set("pocatelloroofing.com", 503);
-    checkStatus.set("carsoncitysolar.com", "unreachable");
     const run = new Date(thirdRun.getTime() + 3 * 60 * 60 * 1000);
-    const before = await count("site_check", siteIds.paving);
     expect(await sync(run)).toEqual({ sites: 3, synced: 2, failed: 1 });
-    expect(await count("site_check", siteIds.paving)).toBe(before);
-    const roofing = (await owner!.query("select status_code, ok, error from site_check where site_id = $1 order by checked_at desc limit 1", [siteIds.roofing])).rows[0];
-    expect(roofing).toEqual({ status_code: 503, ok: false, error: null });
-    const solar = (await owner!.query("select status_code, response_ms, ok, error from site_check where site_id = $1 order by checked_at desc limit 1", [siteIds.solar])).rows[0];
-    expect(solar).toEqual({ status_code: null, response_ms: null, ok: false, error: "fetch failed: getaddrinfo ENOTFOUND" });
     const connection = (await owner!.query("select last_failure_detail, last_synced_at from cloudflare_connection where organization_id = 'fleet'")).rows[0];
     expect(connection).toEqual({ last_failure_detail: "Cloudflare request failed (HTTP 503)", last_synced_at: run });
     const outcomes = (await owner!.query("select script_name, last_sync_at, last_sync_stage, last_sync_error from site order by script_name")).rows;
@@ -294,21 +279,19 @@ describe.sequential("Site sync", () => {
       { script_name: "solar", last_sync_at: run, last_sync_stage: null, last_sync_error: null },
     ]);
     failingTraffic.clear();
-    checkStatus.clear();
   });
 
   it("derives Site Health from the stored rows on every Site read and the Workspace list stats", async () => {
     await owner!.query("insert into site_link (id, organization_id, site_id, workspace_id, started_at, started_by_user_id) values ('north-link', 'fleet', $1, 'north', now(), 'fleet-operator')", [siteIds.paving]);
     await owner!.query("insert into site_link (id, organization_id, site_id, workspace_id, started_at, started_by_user_id) values ('south-link', 'fleet', $1, 'south', now(), 'fleet-operator')", [siteIds.roofing]);
+    await owner!.query("insert into site_check (id, site_id, checked_at, status_code, response_ms, ok) values ('paving-ok', $1, now(), 200, 120, true), ('roofing-ok', $2, now() - interval '2 hours', 200, 140, true)", [siteIds.paving, siteIds.roofing]);
     const sites = createSites(runtime!, operator());
     const analytics = createAnalytics(runtime!, operator());
     expect(await sites.findLinked("north")).toMatchObject({ id: siteIds.paving, health: "Healthy", healthReason: null, lastSync: { at: expect.any(String), stage: "traffic", error: "Cloudflare request failed (HTTP 503)" } });
     expect(await sites.findLinked("south")).toMatchObject({ id: siteIds.roofing, health: "Healthy", healthReason: null });
 
-    checkStatus.set("pocatelloroofing.com", 500);
-    await sync(new Date(thirdRun.getTime() + 4 * 60 * 60 * 1000), "fleet");
+    await owner!.query("insert into site_check (id, site_id, checked_at, status_code, ok) values ('roofing-fail-1', $1, now() - interval '1 hour', 500, false), ('roofing-fail-2', $1, now(), 500, false)", [siteIds.roofing]);
     expect(await sites.findLinked("south")).toMatchObject({ health: "Down", healthReason: "Two consecutive checks failed" });
-    checkStatus.clear();
 
     await owner!.query("update site_hostname set certificate_id = null where site_id = $1 and hostname like 'www.%'", [siteIds.paving]);
     expect(await sites.findLinked("north")).toMatchObject({ health: "Warning", healthReason: "A hostname has no active certificate" });
@@ -343,5 +326,15 @@ describe.sequential("Site sync", () => {
     const north = await createSites(runtime!, operator()).findLinked("north");
     expect(north?.lastSync).toEqual({ at: run.toISOString(), stage: "deployments", error: expect.stringContaining("different master key") });
     await owner!.query("update cloudflare_connection set master_key_fingerprint = $1 where organization_id = 'fleet'", [await masterKeyFingerprint(masterKey)]);
+  });
+
+  it("fills every traffic day missed since the newest stored day when a weekly sync follows a six-day gap", async () => {
+    const newest = (await owner!.query<{ day: string }>("select max(day)::text as day from site_metric_day where site_id = $1", [siteIds.solar])).rows[0].day;
+    const weekly = new Date(Date.parse(`${addDays(newest, 7)}T09:00:00Z`));
+    trafficQueries.length = 0;
+    expect(await sync(weekly, "solo")).toEqual({ sites: 1, synced: 1, failed: 0 });
+    expect(trafficQueries).toEqual([{ siteTag: "tag-solar", fromDate: newest, toDate: utcDay(weekly) }]);
+    const days = await metricDays(siteIds.solar);
+    for (let day = newest; day <= utcDay(weekly); day = addDays(day, 1)) expect(days).toContain(day);
   });
 });

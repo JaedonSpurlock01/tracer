@@ -49,6 +49,7 @@ export interface RankCheckDeps {
   masterKey: string;
   now: Date;
   organizationId?: string;
+  siteId?: string;
 }
 
 export interface RankCheckResult {
@@ -128,11 +129,11 @@ async function checkOrganization(deps: RankCheckDeps, organizationId: string, re
             exists (select 1 from keyword_rank_day r where r.site_keyword_id = k.id and r.day = $2::date and r.check_status = 'checked') as checked_today
        from site_keyword k
        join site s on s.id = k.site_id
-      where s.organization_id = $1 and s.removed_at is null and k.removed_at is null
+      where s.organization_id = $1 and ($3::text is null or s.id = $3) and s.removed_at is null and k.removed_at is null
         and (s.service_area_location_code is not null or (s.service_area_city is not null and s.service_area_region is not null and s.service_area_country is not null))
         and exists (select 1 from site_link l where l.site_id = s.id and l.ended_at is null)
       order by s.primary_hostname, k.created_at, k.id`,
-    [organizationId, utcDay(deps.now)],
+    [organizationId, utcDay(deps.now), deps.siteId ?? null],
   );
   result.sites += new Set(keywords.rows.map((row) => row.site_id)).size;
   result.keywords += keywords.rows.length;
@@ -153,8 +154,8 @@ async function checkOrganization(deps: RankCheckDeps, organizationId: string, re
 
 export async function checkRankings(deps: RankCheckDeps): Promise<RankCheckResult> {
   const connections = await deps.database.query<{ organization_id: string }>(
-    "select organization_id from dataforseo_connection where $1::text is null or organization_id = $1 order by organization_id",
-    [deps.organizationId ?? null],
+    "select organization_id from dataforseo_connection where ($1::text is null or organization_id = $1) and ($2::text is null or organization_id = (select organization_id from site where id = $2)) order by organization_id",
+    [deps.organizationId ?? null, deps.siteId ?? null],
   );
   const result: RankCheckResult = { sites: 0, keywords: 0, checked: 0, failed: 0 };
   for (const connection of connections.rows) await checkOrganization(deps, connection.organization_id, result);

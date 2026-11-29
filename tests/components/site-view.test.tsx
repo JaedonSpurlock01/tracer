@@ -312,6 +312,27 @@ describe("SiteView", () => {
     expect(within(screen.getByRole("region", { name: "Search" })).getByRole("alert")).toHaveTextContent("Search rankings are unavailable.");
   });
 
+  it("lets an Operator start a rank check from the Search panel and hides Check Rankings from a Client Viewer", async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ checkRequested: true }), { status: 202 }));
+    vi.stubGlobal("fetch", fetch);
+    renderView();
+    const panel = screen.getByRole("region", { name: "Search" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Check Rankings" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/workspaces/workspace-1/site/rankings/check", expect.objectContaining({ method: "POST" })));
+    expect(await within(panel).findByRole("status")).toHaveTextContent("Rankings check started. New positions appear within a few minutes.");
+    cleanup();
+    renderView({ readOnly: true });
+    expect(within(screen.getByRole("region", { name: "Search" })).queryByRole("button", { name: "Check Rankings" })).not.toBeInTheDocument();
+  });
+
+  it("names a failed Check Rankings beside the button", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "provider_unavailable" }), { status: 503 })));
+    renderView();
+    const panel = screen.getByRole("region", { name: "Search" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Check Rankings" }));
+    expect(await within(panel).findByRole("alert")).toHaveTextContent("The rankings check could not start.");
+  });
+
   it("shows the Operator Hosting panel with requests, errors, certificates, deployments, and Refresh Preview", async () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 202 }));
     vi.stubGlobal("fetch", fetch);

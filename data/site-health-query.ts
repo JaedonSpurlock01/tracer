@@ -6,8 +6,8 @@
  * @description
  *  Builds the SQL fragment that gathers, per Site, the two newest uptime
  *  checks, the hostnames that still belong to it, Worker requests and
- *  errors over the last two UTC days, visits over the last two days, and
- *  visits over the seven days before them, as one JSON column, and turns
+ *  errors over the two newest stored UTC days, visits over those two days,
+ *  and visits over the seven days before them, as one JSON column, and turns
  *  that column into the health description. It also derives the health of
  *  the Site linked to each Workspace for the Workspaces grid.
  *
@@ -15,7 +15,9 @@
  *  Each input is a bounded scalar subquery over an indexed column, so a
  *  Site read adds four index lookups rather than a join over every metric
  *  row. Days are Cloudflare's UTC calendar days, so a 24-hour or 48-hour
- *  window is approximated by today and yesterday in UTC. Disabled hostname
+ *  window is approximated by the two newest stored days. The windows end
+ *  at the newest stored day rather than today because the Site sync runs
+ *  weekly, so the traffic Warnings judge the days as of the last sync. Disabled hostname
  *  rows are left out because discovery disables a hostname that left
  *  Cloudflare rather than deleting it.
  *
@@ -45,10 +47,10 @@ export const siteHealthInputJsonSql = (siteAlias: string) => `
                           from (select checked_at, ok from site_check where site_id = ${siteAlias}.id order by checked_at desc limit 2) k), '[]'::json),
     'hostnames', coalesce((select json_agg(json_build_object('enabled', h.enabled, 'certificateId', h.certificate_id))
                              from site_hostname h where h.site_id = ${siteAlias}.id and h.enabled), '[]'::json),
-    'requests24h', coalesce((select sum(m.requests) from site_metric_day m where m.site_id = ${siteAlias}.id and m.day >= current_date - 1), 0),
-    'errors24h', coalesce((select sum(m.errors) from site_metric_day m where m.site_id = ${siteAlias}.id and m.day >= current_date - 1), 0),
-    'visitsLast48h', coalesce((select sum(m.visits) from site_metric_day m where m.site_id = ${siteAlias}.id and m.day >= current_date - 1), 0),
-    'visitsPrior7d', coalesce((select sum(m.visits) from site_metric_day m where m.site_id = ${siteAlias}.id and m.day >= current_date - 8 and m.day < current_date - 1), 0)
+    'requests24h', coalesce((select sum(m.requests) from site_metric_day m where m.site_id = ${siteAlias}.id and m.day >= (select max(n.day) from site_metric_day n where n.site_id = ${siteAlias}.id) - 1), 0),
+    'errors24h', coalesce((select sum(m.errors) from site_metric_day m where m.site_id = ${siteAlias}.id and m.day >= (select max(n.day) from site_metric_day n where n.site_id = ${siteAlias}.id) - 1), 0),
+    'visitsLast48h', coalesce((select sum(m.visits) from site_metric_day m where m.site_id = ${siteAlias}.id and m.day >= (select max(n.day) from site_metric_day n where n.site_id = ${siteAlias}.id) - 1), 0),
+    'visitsPrior7d', coalesce((select sum(m.visits) from site_metric_day m where m.site_id = ${siteAlias}.id and m.day >= (select max(n.day) from site_metric_day n where n.site_id = ${siteAlias}.id) - 8 and m.day < (select max(n.day) from site_metric_day n where n.site_id = ${siteAlias}.id) - 1), 0)
   )`;
 
 export function siteHealthFromRow(row: SiteHealthRow): SiteHealthDescription {

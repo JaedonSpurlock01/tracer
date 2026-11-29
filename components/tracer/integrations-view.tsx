@@ -579,7 +579,9 @@ export default function IntegrationsView({ initial, provider: requestedId }: { i
         return { error: `Cloudflare ${action} failed.${typeof body.detail === "string" ? ` ${body.detail}` : ""}` };
       }
       await reload();
-      return { message: action === "test" ? "Cloudflare connection verified." : `Synced ${typeof body.siteCount === "number" ? body.siteCount : 0} Sites.` };
+      if (action === "test") return { message: "Cloudflare connection verified." };
+      const siteCount = typeof body.siteCount === "number" ? body.siteCount : 0;
+      return { message: body.syncRequested === true ? `Found ${siteCount} Sites. Traffic, deployments, and previews are syncing now.` : `Synced ${siteCount} Sites.` };
     });
   }
 

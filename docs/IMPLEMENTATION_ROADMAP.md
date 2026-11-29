@@ -15,13 +15,13 @@ If these documents conflict, stop implementation and resolve the conflict before
 
 ## Current state
 
-- **Current milestone:** None in progress
-- **Next milestone:** the Product Owner said on 2026-11-21 that M31 comes next; its scope is not yet in this roadmap and is added here before it starts. Without it, M18 resumes
+- **Current milestone:** M31 - Database Wake Budget, started on 2026-11-29
+- **Next milestone:** M18 resumes after M31
 - **Last completed:** M30 - Detail Pages and Experience Acceptance, on 2026-11-21, closed on its local gate with the Product Owner's Staging walk of every page, covering M27 through M30, still to come
 - **Paused:** M18 - Production Hardening and Acceptance, deferred by the Product Owner on 2026-11-18 for the Experience Overhaul. M24's Staging gate and M19 wait behind it
 - **Why the plan changed:** the Product Owner reviewed the running application on 2026-11-18 and found it clunky and unfinished to use. Interface polish had been arriving as one-line additions to M18, which made M18 a catch-all and never addressed how whole pages read. The Experience Overhaul is its own phase so the interface is planned and verified as product work
 - **Current environment:** Local, Preview, and Staging application and data paths verified; Production deployed from `main` on 2026-11-18 ahead of M19 for Product Owner acceptance, with Production data empty since 2026-10-24
-- **Last roadmap review:** 2026-11-21
+- **Last roadmap review:** 2026-11-29
 
 Completed milestones M0 through M23 and their full records are in `docs/ROADMAP_ARCHIVE.md`.
 
@@ -197,13 +197,65 @@ Use when a milestone changes dependencies, schema, migrations, bindings, build c
 | M28 | Workspace Overview Briefing | Complete | Preview and Staging | M27 |
 | M29 | Forms, Settings, and Action Feedback | Complete | Preview and Staging | M28 |
 | M30 | Detail Pages and Experience Acceptance | Complete | Staging | M29 |
+| M31 | Database Wake Budget | In Progress | Staging | M30 |
 | M18 | Production Hardening and Acceptance | Deferred | Staging | M30 |
 | M24 | Keyword Discovery | Deferred | Preview and Staging | M18 |
 | M19 | Production Deployment and Stabilization | Not Started | Production | M24 |
 
-The active sequence is M25, M26, M27, M28, M29, M30, then M18, M24, and M19. Phase 9 (Experience Overhaul) was added on 2026-11-18 and runs before the deployment phase because the Product Owner decided the interface must feel finished before Production acceptance resumes. Records for M0 through M23 are in `docs/ROADMAP_ARCHIVE.md`.
+The active sequence is M25, M26, M27, M28, M29, M30, M31, then M18, M24, and M19. M31 was added on 2026-11-29 and runs before M18 because every scheduled wake now costs Production compute. Phase 9 (Experience Overhaul) was added on 2026-11-18 and runs before the deployment phase because the Product Owner decided the interface must feel finished before Production acceptance resumes. Records for M0 through M23 are in `docs/ROADMAP_ARCHIVE.md`.
 
 M18 and M19 keep their identifiers so earlier Changelog entries stay valid; the sequence runs M17, M20, M21, M22, M23, M18, M24, M19. M24 was added on 2026-10-24 at the Product Owner's request and sits before M19 because it depends on the validated Service Area that M18's Search adapter work introduces. Phase 7 (Business HQ) sits between Phase 6 and the deployment phase because the Product Owner decided on 2026-10-20 that every Business HQ domain ships before Production, and on 2026-10-21 pulled Form Submissions forward from the backlog into Phase 7 as M23 for the same reason.
+
+## Phase 10 - Operating cost
+
+Phase 10 keeps Tracer's fixed running cost proportional to its use. It was added on 2026-11-29 after the November Neon bill showed $18 of compute for 38 MB of data: the Production compute had been set to never suspend on 2026-10-24, so it ran at 0.25 CU around the clock. Scale-to-zero was restored the same day. With it back, each scheduled task that touches PostgreSQL starts the compute and keeps it running for at least five minutes, so the Trigger.dev schedules become the main fixed cost.
+
+### M31 - Database Wake Budget
+
+- **Status:** In Progress
+- **Outcome:** Scheduled work wakes the Production database about once a day instead of about 32 times, and an Operator can sync Sites and check a Site's rankings on demand.
+- **Depends on:** M30
+- **Target environment:** Staging
+- **Started:** 2026-11-29, after the Product Owner settled both decisions below.
+- **Progress (2026-11-29):** all six slices landed locally. `site-sync` and `rank-check` run Mondays at 08:29 UTC and `report-lifecycle`, `recording-recovery`, and `media-retention` daily at 08:29 UTC. Sync now on Integrations and connecting Cloudflare start a `site-sync-request` run for the Organization, and Check Rankings starts a `rank-check-request` run for one Site, both through the Trigger.dev REST API with a minute-scoped idempotency key (`data/on-demand-runs.ts`). The new hourly `site-uptime` task (`data/site-uptime.ts`) reads the Site list from R2 and writes PostgreSQL only for a first check, a failure, a recovery, or a finished day's totals; migration 0030 adds `site_check.check_count`. Two additions beyond the draft: connecting Cloudflare starts the full sync, because otherwise a new connection's Sites would wait up to a week for traffic, and the Site Health traffic Warnings end at the newest stored metric day instead of today, because a weekly sync otherwise raises No visits for 48 hours for most of every week. The 7-day change already compared against the newest check at least seven days older, so its test passed on first run. The full verification boundary passed locally except where noted in the handoff. M31 stays In Progress until it is deployed to Staging and the Product Owner presses Sync and Check Rankings there, and Production consumption is checked a week after the Production deploy.
+- **Why:** today `site-sync` runs hourly (24 wakes a day), `report-lifecycle` every 6 hours (4), `recording-recovery` every 12 hours (2), and `rank-check` and `media-retention` daily at different times (2). At 0.25 CU and about six minutes per wake that is roughly 24 CU-hours, about $2.50, a month before anyone uses the app. Weekly Site sync and rank checks inside one shared daily window bring it to roughly 30 wakes a month, about $0.10.
+- **Not in scope:** waking the database only when new information arrives, through delayed or event-triggered checks. Event-driven work already runs that way (Recording transfer, transcription, and Lead Assessment start from the Twilio webhook, and report generation records its own failure through its failure hook), and replacing the remaining daily sweeps with per-event delayed runs would save under $0.10 a month for new moving parts. Revisit if the number of scheduled tasks grows.
+
+#### Decisions
+
+1. **Uptime and Site Health (resolved 2026-11-29: check uptime outside the database).** Site Health marks a Site Down after two consecutive failed uptime checks, which a weekly sync would stretch to two weeks. The Product Owner chose to keep hourly uptime checks and take them off the database instead of dropping uptime or keeping a daily sync. The uptime check moves out of `site-sync` into its own hourly Trigger.dev task that opens no database connection: it reads the list of linked Site apex URLs and the last result per Site from one private R2 object, fetches each URL, and writes the new results back to R2. It writes a `site_check` row to PostgreSQL only for a failed check or the first success after a failure, so the database starts only during an outage and the Down rule over the two newest rows is unchanged. `site-sync` rewrites the list, which holds every Site that is not removed, so Site Link changes do not touch it. The first check of a Site is also written so its health is known at once. In the 08:29 UTC run the task writes one `site_check` row per Site for each finished day, carrying that day's successful checks in a new `check_count` column, so the Site page's 30-day uptime still counts every check; the median response time becomes the median over the stored rows. R2 was chosen over a Worker Cron Trigger with KV because Trigger.dev and the bucket-scoped R2 token are already in place, so no new binding, worker entry, or secret is needed. The two-day traffic Warning is judged against the days stored at the last sync.
+2. **Search Rankings cadence (resolved 2026-11-29: weekly with a manual check).** `rank-check` runs once a week inside the shared daily window, which also cuts DataForSEO lookups to a seventh. An Operator can check a Site's rankings at any time with Check Rankings in the Site page's Search panel, in the caption row like Refresh Preview in Hosting. It looks up that Site's live Keywords only, runs as a Trigger.dev run like the scheduled check, and is hidden from Client Viewers. The 30-day sparkline keeps carrying each Keyword's last check forward day by day, and the Keyword table's 7-day change compares against the newest check at least seven days older.
+
+#### Vertical slices
+
+1. `site-sync` runs weekly and pulls every traffic day since the Site's newest stored metric day (capped at 30), so no day is lost between runs.
+2. The Cloudflare Sync button on Integrations runs the full Site sync in Production through Trigger.dev instead of discovering Sites only, with the pending and done feedback every action uses.
+3. `report-lifecycle`, `recording-recovery`, and `media-retention` run once a day in one shared minute, and `site-sync` and `rank-check` run in that same minute once a week, so every scheduled task shares one compute start.
+4. `rank-check` runs weekly, and Check Rankings in the Site page's Search panel lets an Operator check one Site's Keywords on demand with the pending and done feedback every action uses, per decision 2.
+5. Hourly uptime checks run in their own Trigger.dev task against R2 with no database connection, write `site_check` only on a failure or a recovery, and the daily window stores each Site's day of uptime, per decision 1.
+6. `docs/SPECIFICATION.md`, `docs/DATA_PLATFORM.md`, `DESIGN.md` (the Search panel and Integrations Sync), `README.md`, and each task's file header state the new cadences and the two manual actions.
+
+#### Test-first behaviors
+
+- A weekly sync after a six-day gap stores all seven missing traffic days for a Site.
+- An Operator's Sync request starts the full Site sync; a Client Viewer cannot start it.
+- A report job whose generation never started is recorded Failed by the next daily sweep.
+- An Operator's Check Rankings stores a new position for each live Keyword of that Site only; a Client Viewer neither sees nor can start it.
+- A Keyword's 7-day change compares against the newest check at least seven days older, and reads nothing when there is none.
+- An hourly uptime run where every Site answers writes nothing to PostgreSQL.
+- Two failed hourly checks in a row mark the Site Down, and the next success writes the recovery so the Site leaves Down.
+- A Site linked or unlinked is added to or removed from the uptime list before the next hourly run.
+- The Site page's 30-day uptime counts every check through the daily rows.
+
+#### Verification gate
+
+- The full verification boundary passes: complete test suite, browser journeys, typecheck, lint, and production build.
+- On Staging, the Product Owner presses Sync on Integrations and sees the Site page update with fresh traffic and deployments, and presses Check Rankings and sees new positions in the Search panel.
+- A week after the Production deploy, Neon's daily consumption for Production shows compute only around the shared daily window, the weekly sync, and real use.
+
+#### Exit criteria
+
+- Scheduled tasks start the Production compute at most once a day plus once a week, apart from uptime failures, and the Product Owner accepts the on-demand Sync and Check Rankings.
 
 ## Phase 9 - Experience overhaul
 
@@ -428,7 +480,7 @@ The Briefing layout sets the shared pattern: a page header with its controls on 
 - **Scope added by the Product Owner on 2026-11-18 (wizard steps):** each Create Workspace wizard step after the first slides 8px in from its direction of travel over 200ms, through `data-step-direction` on the step, instead of replacing the previous step instantly.
 - **Scope added by the Product Owner on 2026-11-18 (overlay motion):** the installed overlays never animated because `tw-animate-css`, which defines the `animate-in`, `fade-in`, `zoom-in`, and `slide-in` utilities they use, was not installed. It is now a pinned dev dependency imported in `app/globals.css`, with a reduced-motion rule that keeps only the fade.
 - **Scope added by the Product Owner on 2026-10-24** after an architecture review of the Production failures (Detach Number answering 502, Twilio Disconnect waiting out the connection timeout, Site previews never captured, Search positions with no explanation, and pages that felt frozen). The review found that `TWILIO_CREDENTIAL_MASTER_KEY` had changed in Production between 2026-10-22 and 2026-10-23, so the Twilio and Cloudflare credentials stored under the earlier key could not be decrypted by the Worker or the Trigger.dev tasks while the Integrations page still showed them as Connected, and that the request pool's single connection serialized every query, so a Workspace Overview paid 54 round trips. Four slices were added, worked in this order:
-  1. **Request Runtime and page speed:** one request-scoped runtime shared by the actor, layouts, and page with a pool of six connections; pages grouped into `(everyone)`, `(operator)`, `(viewer)` route groups whose layouts decide authorization before streaming, with a `loading.tsx` boundary per group so a denied URL keeps its real 404; Sidebar prefetch limited to the shell; the Workspaces and Calls views stop re-fetching on mount and the report jobs provider fetches on demand; Better Auth's session cookie cache enabled for 60 seconds; one Workspace lookup per request; the Integrations page loaded in one parallel pass and refreshed with one call; and a performance budget enforced by tests: `observePool` counts sequential waves, every page's loader is tested against a wave and query ceiling (Home 4 waves and 20 queries, Workspaces 3 and 10, Overview 4 and 20, Site 4 and 18, Integrations 2 and 12, Calls and Activity 3 and 8), and a Playwright timing journey reports second-visit server time for the main pages against a 1500 ms dev-mode ceiling, informational until its baseline is steady. The Neon Production compute was set to never suspend the same day (Launch plan).
+  1. **Request Runtime and page speed:** one request-scoped runtime shared by the actor, layouts, and page with a pool of six connections; pages grouped into `(everyone)`, `(operator)`, `(viewer)` route groups whose layouts decide authorization before streaming, with a `loading.tsx` boundary per group so a denied URL keeps its real 404; Sidebar prefetch limited to the shell; the Workspaces and Calls views stop re-fetching on mount and the report jobs provider fetches on demand; Better Auth's session cookie cache enabled for 60 seconds; one Workspace lookup per request; the Integrations page loaded in one parallel pass and refreshed with one call; and a performance budget enforced by tests: `observePool` counts sequential waves, every page's loader is tested against a wave and query ceiling (Home 4 waves and 20 queries, Workspaces 3 and 10, Overview 4 and 20, Site 4 and 18, Integrations 2 and 12, Calls and Activity 3 and 8), and a Playwright timing journey reports second-visit server time for the main pages against a 1500 ms dev-mode ceiling, informational until its baseline is steady. The Neon Production compute was set to never suspend the same day (Launch plan) and returned to a 5-minute scale-to-zero on 2026-11-29 to cut its always-on compute cost.
   2. **Provider Credential module:** one module owns encryption, decryption, the master key fingerprint stored on each connection row (replacing the unused `master_key_version`), the `Unreadable` connection state, and failure recording; Twilio, Cloudflare, and DataForSEO become adapters that only verify credentials and call their provider. The Integrations page shows Needs re-entry with Re-enter credential and Disconnect; Disconnect anyway with an acknowledgement ends open Number Assignments, moves Workspaces to Setup Required, and records that the Twilio voice URL was not restored; Detach Number on an Unreadable credential succeeds with the same record. Twilio Disconnect counts Active Workspaces on the transaction's own connection. ADR 0006 records the module and amends ADR 0005's pure-count disconnect decision. Landed 2026-10-24 with migration 0027; connections sealed before it read as unreadable, so Staging reconnects its three providers after deployment.
   3. **Site sync outcomes:** the sync returns a per-Site report stored on the Site (last sync time, stage, and error); the connection's synced time is stamped only when a Site synced; an unreadable credential is recorded on the connection; the Site page shows the failing stage and reason instead of Preview pending. Landed 2026-10-24.
   4. **Search adapters that say why:** the DataForSEO adapter surfaces the task status and message; Rank Check uses the `advanced` SERP endpoint so local pack and map results count, and stores the matched item type and a check status per rank day; the Service Area becomes a picked DataForSEO location stored by `location_code`, searched through a `search_location` table imported once per country; the Search panel distinguishes Not ranking, Check failed, and Local pack. Landed 2026-10-24 with migration 0028; a Site whose Service Area was typed before the picker keeps checking by its concatenated name until an Operator picks a location.
