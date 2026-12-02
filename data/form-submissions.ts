@@ -281,10 +281,15 @@ function escapeHtml(value: string): string {
 }
 
 /** The email Tracer sends on the Site's behalf. Pure, so the message can be inspected without a provider. */
-export function forwardingMessage(input: { workspaceName: string; hostname: string; recipients: string[]; submission: Pick<FormSubmissionRecord, "name" | "email" | "fields" | "page"> }): TransactionalEmailMessage {
+export function forwardingMessage(input: { workspaceName: string; hostname: string; niche: string | null; recipients: string[]; submission: Pick<FormSubmissionRecord, "name" | "email" | "fields"> }): TransactionalEmailMessage {
   const { submission } = input;
   const lines = Object.entries(submission.fields).map(([key, value]) => `${key}: ${value}`);
-  const intro = `New request from the website${submission.page ? ` (${submission.page})` : ""}`;
+  const niche = input.niche?.trim().toLowerCase();
+  const intro = [
+    `Hi, a new lead just came in through ${input.hostname}, a website I run${niche ? ` for ${niche}` : ""} in your area.`,
+    "I thought you might want it. Their details are below.",
+    ...(submission.email ? ["You can reply to this email to reach them directly."] : []),
+  ].join(" ");
   return {
     from: { name: input.workspaceName, email: `info@${input.hostname}` },
     to: input.recipients,
@@ -303,20 +308,22 @@ async function selectSubmission(db: Queryable, id: string): Promise<FormSubmissi
 interface ForwardContext {
   workspaceName: string;
   hostname: string;
+  niche: string | null;
   recipients: string[];
 }
 
 async function forwardContext(db: Queryable, submissionId: string): Promise<ForwardContext> {
-  const result = await db.query<{ workspace_name: string; hostname: string; recipients: string[] }>(
-    `select w.name as workspace_name, s.primary_hostname as hostname, w.form_forward_to as recipients
+  const result = await db.query<{ workspace_name: string; hostname: string; niche: string | null; recipients: string[] }>(
+    `select w.name as workspace_name, s.primary_hostname as hostname, b.niche, w.form_forward_to as recipients
        from form_submission fs
        join workspace w on w.id = fs.workspace_id
        join site s on s.id = fs.site_id
+       left join business b on b.workspace_id = w.id
       where fs.id = $1`,
     [submissionId],
   );
   if (!result.rows[0]) throw new FormSubmissionsError("not_found");
-  return { workspaceName: result.rows[0].workspace_name, hostname: result.rows[0].hostname, recipients: result.rows[0].recipients };
+  return { workspaceName: result.rows[0].workspace_name, hostname: result.rows[0].hostname, niche: result.rows[0].niche, recipients: result.rows[0].recipients };
 }
 
 /** Sends the forwarding email for a committed submission and records the outcome on its row. */
@@ -326,7 +333,7 @@ async function forward(database: Database, email: TransactionalEmail, submission
     await database.query("update form_submission set forward_status = 'Not configured', forward_to = '{}', forward_error = null, updated_at = $2 where id = $1", [submission.id, now]);
     return (await selectSubmission(database, submission.id))!;
   }
-  const message = forwardingMessage({ workspaceName: context.workspaceName, hostname: context.hostname, recipients: context.recipients, submission });
+  const message = forwardingMessage({ workspaceName: context.workspaceName, hostname: context.hostname, niche: context.niche, recipients: context.recipients, submission });
   try {
     const result = await email.send(message);
     await database.query(
