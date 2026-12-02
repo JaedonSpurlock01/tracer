@@ -164,4 +164,13 @@ describe.sequential("Site uptime", () => {
     expect(await run("2026-12-01T10:29:00Z")).toEqual({ sites: 1, written: 0 });
     expect(checked).toEqual(["pocatelloroofing.com"]);
   });
+
+  it("counts a 403 or 404 as up because the Site answered, so a bot block on the checker is not an outage", async () => {
+    status.set("pocatelloroofing.com", 403);
+    expect(await run("2026-12-01T11:29:00Z")).toEqual({ sites: 1, written: 0 });
+    status.set("pocatelloroofing.com", 404);
+    expect(await run("2026-12-01T12:29:00Z")).toEqual({ sites: 1, written: 0 });
+    status.clear();
+    expect(await createSites(runtime!, operator()).findLinked("north")).not.toMatchObject({ health: "Down" });
+  });
 });

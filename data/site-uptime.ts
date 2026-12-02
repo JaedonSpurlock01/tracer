@@ -19,7 +19,10 @@
  *  The two newest rows still decide Down, so two failures in a row mark a
  *  Site Down and the recovery row brings it back. A day's row carries the
  *  time and status of its last success and the median of its response
- *  times. The rows are written before the state so a database failure
+ *  times. Any answer below 500 counts as up, because a 403 or 404 means
+ *  the Site answered; Cloudflare's bot protection answers 403 to the
+ *  checker's data-center requests on some Sites that serve visitors
+ *  normally. The rows are written before the state so a database failure
  *  repeats the check's writes on the next run rather than losing them.
  *
  * @see
@@ -129,7 +132,7 @@ async function check(request: typeof fetch, target: UptimeTarget, now: Date): Pr
     const response = await request(`https://${target.hostname}/`, { method: "GET", redirect: "follow", signal: AbortSignal.timeout(siteCheckTimeoutMs) });
     const responseMs = Date.now() - started;
     await response.body?.cancel();
-    return { siteId: target.siteId, checkedAt: now, statusCode: response.status, responseMs, ok: response.status < 400, error: null };
+    return { siteId: target.siteId, checkedAt: now, statusCode: response.status, responseMs, ok: response.status < 500, error: null };
   } catch (caught) {
     return { siteId: target.siteId, checkedAt: now, statusCode: null, responseMs: null, ok: false, error: caught instanceof Error ? caught.message : "Request failed" };
   }
