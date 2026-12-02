@@ -157,6 +157,7 @@ beforeAll(async () => {
        ('workspace-b', $1, 'St George Paving', 'America/Denver', 'Active', now(), now())`,
     [organizationId],
   );
+  await database.query("insert into business (id, organization_id, workspace_id, niche, created_at, updated_at) values ('business-a', $1, 'workspace-a', 'Asphalt Paving', now(), now())", [organizationId]);
   await database.query("insert into access_grant (id, organization_id, workspace_id, user_id, created_at) values ('grant-a', $1, 'workspace-a', $2, now())", [organizationId, viewerId]);
   await database.query(
     `insert into site (id, organization_id, script_name, primary_hostname, zone_id, first_seen_at, last_seen_at, created_at, updated_at) values
@@ -230,6 +231,10 @@ describe.sequential("Form Submissions", () => {
     expect(message.to).toEqual(["owner@pocatellopaving.example", "jaedon@spurlocklabs.example"]);
     expect(message.replyTo).toEqual({ name: "Maria Lopez", email: "maria@example.com" });
     expect(message.subject).toBe("New lead from pocatelloasphaltpaving.com: Maria Lopez");
+    expect(message.text.split("\n")[0]).toBe(
+      "Hi, a new lead just came in through pocatelloasphaltpaving.com, a website I run for asphalt paving in your area. I thought you might want it. Their details are below. You can reply to this email to reach them directly.",
+    );
+    expect(message.html).toContain("<p>Hi, a new lead just came in through pocatelloasphaltpaving.com, a website I run for asphalt paving in your area.");
     expect(message.text).toContain("Service: Asphalt Driveway Paving");
     expect(message.text).toContain("Approx. size: 1,200 sq ft");
     expect(message.html).toContain("Maria Lopez");
