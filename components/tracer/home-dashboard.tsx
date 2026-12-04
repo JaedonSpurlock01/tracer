@@ -211,7 +211,7 @@ export default function HomeDashboard({ operator, workspaceCount, range, summary
             {showChart ? (
               <Panel title="Leads generated" className="lg:col-span-2">
                 <div className="p-4">
-                  {pending || !summary ? <CallTrendsSkeleton /> : hasCalls ? <CallTrendsChart trend={summary.trend} /> : <p className="py-10 text-center text-sm text-muted-foreground">{noCallsYet}</p>}
+                  {pending || !summary ? <CallTrendsSkeleton /> : hasCalls ? <CallTrendsChart trend={summary.trend} window={summary.window} /> : <p className="py-10 text-center text-sm text-muted-foreground">{noCallsYet}</p>}
                 </div>
               </Panel>
             ) : null}

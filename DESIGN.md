@@ -293,6 +293,7 @@ Two thirds of the row at `lg` and wider, full width below.
 - Custom ranges select the coarsest interval that remains readable
 - Tooltip values always include the period label and explicit series name
 - Legend remains visible and does not rely on color alone
+- Clicking a point opens a Dialog titled with the period that lists every Call and Form Submission in it, newest first, as `ListRow`s. A Call row shows the caller number (or `Unknown caller`), `Call`, the Workspace, and the time, with the effective Lead classification badge or the Call Outcome, and opens Call Detail. A Form row shows the submitter's name, `Form`, the Site hostname and page it was posted from, the Workspace, and the time, with the effective Lead classification badge or a `Held` warning badge, and opens the Workspace's Forms. A weekly or monthly point lists only the days inside the dashboard range. The list loads when the Dialog opens, shows Skeleton rows while loading, `No Calls or Forms in this period.` when empty, and `Calls and Forms are unavailable.` with Retry on failure
 
 ### Recent Calls
 
@@ -667,7 +668,7 @@ The Call stats use Home's definitions and show their change against the precedin
 
 ### Main column
 
-- **Leads generated:** the same four-series chart as Home in the Workspace reporting timezone. Workspace Overview does not include the fleet-level Workspace performance grid.
+- **Leads generated:** the same four-series chart as Home in the Workspace reporting timezone, with the same period Dialog limited to this Workspace. Workspace Overview does not include the fleet-level Workspace performance grid.
 - **Recent Calls:** the five newest Calls, each a `ListRow` with the caller number (or `Unknown caller`), the short start time with the full timestamp on hover, the connected duration, and the Call Outcome badge. A row opens Call Detail; the panel action `View Calls` opens Workspace Calls over the current range.
 
 ### Rail

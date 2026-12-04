@@ -14,6 +14,10 @@
  *  nothing for All Time. The chart plots Total Calls, Answered Calls, and
  *  Good Leads per period, with a visible legend, a tooltip naming the
  *  period and each series, and a visually hidden table of every point.
+ *  Clicking a point opens a dialog listing every Call and Form Submission
+ *  in that period, newest first: a Call names its caller and opens Call
+ *  Detail, and a Form names its submitter and the Site hostname and page
+ *  it came from and opens the Workspace's Forms.
  *
  * @remarks
  *  A range change or a Retry rerenders the server page inside a transition,
@@ -22,10 +26,14 @@
  *  from DESIGN.md, which sit close in lightness, so each series also has
  *  its own line style and marker, repeated in the legend, and the legend
  *  names every series in text so color is never the only distinction.
+ *  The dialog reads its period only when opened, so the dashboard page
+ *  pays nothing for it, and a weekly or monthly point asks only for the
+ *  days inside the dashboard range so the list matches the plotted counts.
  *
  * @see
  *  data/analytics.ts
  *  data/analytics-range.ts
+ *  data/analytics-handler.ts
  *  components/ui/chart.tsx
  *  https://reui.io/preview/base/components/c-chart-17
  *  DESIGN.md
@@ -37,19 +45,25 @@
 
 import { format } from "date-fns";
 import { usePathname, useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 
+import { Badge } from "@/components/reui/badge";
 import { Frame, FramePanel } from "@/components/reui/frame";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Calendar } from "@/components/ui/calendar";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatCallDate, formatClock } from "@/components/tracer/call-format";
-import type { AnalyticsComparison, AnalyticsKpi, AnalyticsKpis, AnalyticsTrendPoint } from "@/data/analytics";
-import { analyticsPresetDays, analyticsRangeSearchParams, type AnalyticsRange, type AnalyticsTrendInterval } from "@/data/analytics-range";
+import CallOutcomeBadge from "@/components/tracer/call-outcome-badge";
+import { formatCallDate, formatCallTime, formatClock } from "@/components/tracer/call-format";
+import LeadClassificationBadge from "@/components/tracer/lead-classification-badge";
+import { ListRow } from "@/components/tracer/page-parts";
+import type { AnalyticsActivity, AnalyticsActivityEntry, AnalyticsComparison, AnalyticsKpi, AnalyticsKpis, AnalyticsTrendPoint } from "@/data/analytics";
+import { analyticsPresetDays, analyticsRangeSearchParams, type AnalyticsRange, type AnalyticsTrendInterval, type AnalyticsWindow } from "@/data/analytics-range";
+import { callDetailHref } from "@/data/call-source";
 
 const series = [
   { key: "totalCalls", label: "Total Calls", color: "var(--chart-3)", dash: undefined, dot: "circle" },
@@ -250,13 +264,100 @@ function SeriesDot({ cx, cy, color, shape }: { cx?: number; cy?: number; color: 
   return <circle cx={cx} cy={cy} r={3} fill={color} stroke="var(--card)" strokeWidth={1} />;
 }
 
-export function CallTrendsChart({ trend }: { trend: { interval: AnalyticsTrendInterval; points: AnalyticsTrendPoint[] } }) {
+function entryTime(at: string, interval: AnalyticsTrendInterval, timeZone: string): string {
+  const options: Intl.DateTimeFormatOptions = interval === "day" ? { timeStyle: "short", timeZone } : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone };
+  return new Intl.DateTimeFormat("en-US", options).format(new Date(at));
+}
+
+function ActivityRow({ entry, interval, timeZone }: { entry: AnalyticsActivityEntry; interval: AnalyticsTrendInterval; timeZone: string }) {
+  const time = <span title={formatCallTime(entry.at, timeZone)}>{entryTime(entry.at, interval, timeZone)}</span>;
+  if (entry.kind === "Call") {
+    return (
+      <ListRow
+        href={callDetailHref({ id: entry.id, workspaceId: entry.workspace.id }, null)}
+        title={entry.callerNumber ? <span className="font-mono">{entry.callerNumber}</span> : "Unknown caller"}
+        detail={<>Call · {entry.workspace.name} · {time}</>}
+      >
+        {entry.classification ? <LeadClassificationBadge classification={entry.classification} /> : <CallOutcomeBadge outcome={entry.outcome} />}
+      </ListRow>
+    );
+  }
+  return (
+    <ListRow href={`/workspaces/${entry.workspace.id}/forms`} title={entry.name} detail={<>Form · {entry.hostname}{entry.page ?? ""} · {entry.workspace.name} · {time}</>}>
+      {entry.classification ? <LeadClassificationBadge classification={entry.classification} /> : <Badge variant="warning-light">Held</Badge>}
+    </ListRow>
+  );
+}
+
+type ActivityLoad = { state: "loading" } | { state: "failed" } | { state: "loaded"; activity: AnalyticsActivity };
+
+function PeriodActivity({ period, interval, workspaceId, onRetry }: { period: AnalyticsWindow; interval: AnalyticsTrendInterval; workspaceId?: string; onRetry: () => void }) {
+  const [load, setLoad] = useState<ActivityLoad>({ state: "loading" });
+  useEffect(() => {
+    let current = true;
+    const params = new URLSearchParams({ from: period.from, to: period.to });
+    if (workspaceId) params.set("workspaceId", workspaceId);
+    fetch(`/api/analytics/activity?${params}`, { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Activity read failed with ${response.status}`);
+        return (await response.json()) as AnalyticsActivity;
+      })
+      .then((activity) => current && setLoad({ state: "loaded", activity }))
+      .catch(() => current && setLoad({ state: "failed" }));
+    return () => {
+      current = false;
+    };
+  }, [period.from, period.to, workspaceId]);
+
+  if (load.state === "loading") {
+    return (
+      <div className="flex flex-col gap-2" aria-busy="true">
+        {[0, 1, 2].map((row) => (
+          <Skeleton key={row} className="h-10 w-full" />
+        ))}
+      </div>
+    );
+  }
+  if (load.state === "failed") return <RegionRetry message="Calls and Forms are unavailable." pending={false} onRetry={onRetry} />;
+  if (load.activity.entries.length === 0) return <p className="py-6 text-center text-sm text-muted-foreground">No Calls or Forms in this period.</p>;
+  return (
+    <div className="-mx-4 max-h-96 divide-y overflow-y-auto border-y">
+      {load.activity.entries.map((entry) => (
+        <ActivityRow key={`${entry.kind}-${entry.id}`} entry={entry} interval={interval} timeZone={load.activity.timeZone} />
+      ))}
+    </div>
+  );
+}
+
+function ChartPeriodDialog({ point, window, interval, workspaceId, onClose }: { point: AnalyticsTrendPoint | null; window: AnalyticsWindow; interval: AnalyticsTrendInterval; workspaceId?: string; onClose: () => void }) {
+  const [attempt, setAttempt] = useState(0);
+  const period = point ? { from: point.start > window.from ? point.start : window.from, to: point.end < window.to ? point.end : window.to } : null;
+  return (
+    <Dialog open={point !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{point?.label}</DialogTitle>
+          <DialogDescription>Every Call and Form in this period, newest first.</DialogDescription>
+        </DialogHeader>
+        {period ? <PeriodActivity key={`${period.from}-${period.to}-${attempt}`} period={period} interval={interval} workspaceId={workspaceId} onRetry={() => setAttempt((value) => value + 1)} /> : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function CallTrendsChart({ trend, window, workspaceId }: { trend: { interval: AnalyticsTrendInterval; points: AnalyticsTrendPoint[] }; window: AnalyticsWindow; workspaceId?: string }) {
   const name = `Leads generated by ${intervalNames[trend.interval]}`;
   const showDots = trend.points.length <= 31;
+  const [selected, setSelected] = useState<AnalyticsTrendPoint | null>(null);
   return (
     <div className="flex flex-col gap-3">
       <ChartContainer config={chartConfig} className="aspect-auto h-64 w-full" aria-hidden="true">
-        <LineChart data={trend.points} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+        <LineChart
+          data={trend.points}
+          margin={{ top: 8, right: 8, bottom: 0, left: 0 }}
+          style={{ cursor: "pointer" }}
+          onClick={(state) => setSelected(state.activeTooltipIndex == null ? null : (trend.points[Number(state.activeTooltipIndex)] ?? null))}
+        >
           <CartesianGrid vertical={false} strokeDasharray="3 3" />
           <XAxis dataKey="start" tickLine={false} axisLine={false} tickMargin={8} minTickGap={24} tickFormatter={(start: string) => tickLabel(trend.interval, start)} />
           <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={32} />
@@ -313,6 +414,7 @@ export function CallTrendsChart({ trend }: { trend: { interval: AnalyticsTrendIn
           ))}
         </tbody>
       </table>
+      <ChartPeriodDialog point={selected} window={window} interval={trend.interval} workspaceId={workspaceId} onClose={() => setSelected(null)} />
     </div>
   );
 }

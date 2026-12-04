@@ -444,7 +444,7 @@ export default function WorkspaceOverview({ workspace, flow, readOnly = false, r
         <div className="flex min-w-0 flex-col gap-5 lg:col-span-2">
           {showChart && analytics ? (
             <Panel title="Leads generated">
-              <div className="p-4">{pending || !analytics.summary ? <CallTrendsSkeleton /> : <CallTrendsChart trend={analytics.summary.trend} />}</div>
+              <div className="p-4">{pending || !analytics.summary ? <CallTrendsSkeleton /> : <CallTrendsChart trend={analytics.summary.trend} window={analytics.summary.window} workspaceId={analytics.summary.workspace?.id} />}</div>
             </Panel>
           ) : null}
           {recentCalls !== undefined ? (

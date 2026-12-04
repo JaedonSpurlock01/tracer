@@ -15,13 +15,13 @@ If these documents conflict, stop implementation and resolve the conflict before
 
 ## Current state
 
-- **Current milestone:** M31 - Database Wake Budget, started on 2026-11-29
-- **Next milestone:** M18 resumes after M31
+- **Current milestone:** M32 - Chart Day Leads, started on 2026-12-03
+- **Next milestone:** M31's Staging gate, then M18
 - **Last completed:** M30 - Detail Pages and Experience Acceptance, on 2026-11-21, closed on its local gate with the Product Owner's Staging walk of every page, covering M27 through M30, still to come
-- **Paused:** M18 - Production Hardening and Acceptance, deferred by the Product Owner on 2026-11-18 for the Experience Overhaul. M24's Staging gate and M19 wait behind it
+- **Paused:** M31 - Database Wake Budget, deferred by the Product Owner on 2026-12-03 for M32 with only its Staging gate and the Production consumption check left. M18 - Production Hardening and Acceptance, deferred by the Product Owner on 2026-11-18 for the Experience Overhaul. M24's Staging gate and M19 wait behind it
 - **Why the plan changed:** the Product Owner reviewed the running application on 2026-11-18 and found it clunky and unfinished to use. Interface polish had been arriving as one-line additions to M18, which made M18 a catch-all and never addressed how whole pages read. The Experience Overhaul is its own phase so the interface is planned and verified as product work
 - **Current environment:** Local, Preview, and Staging application and data paths verified; Production deployed from `main` on 2026-11-18 ahead of M19 for Product Owner acceptance, with Production data empty since 2026-10-24
-- **Last roadmap review:** 2026-11-29
+- **Last roadmap review:** 2026-12-03
 
 Completed milestones M0 through M23 and their full records are in `docs/ROADMAP_ARCHIVE.md`.
 
@@ -197,14 +197,51 @@ Use when a milestone changes dependencies, schema, migrations, bindings, build c
 | M28 | Workspace Overview Briefing | Complete | Preview and Staging | M27 |
 | M29 | Forms, Settings, and Action Feedback | Complete | Preview and Staging | M28 |
 | M30 | Detail Pages and Experience Acceptance | Complete | Staging | M29 |
-| M31 | Database Wake Budget | In Progress | Staging | M30 |
+| M31 | Database Wake Budget | Deferred | Staging | M30 |
+| M32 | Chart Day Leads | In Progress | Staging | M31 |
 | M18 | Production Hardening and Acceptance | Deferred | Staging | M30 |
 | M24 | Keyword Discovery | Deferred | Preview and Staging | M18 |
 | M19 | Production Deployment and Stabilization | Not Started | Production | M24 |
 
-The active sequence is M25, M26, M27, M28, M29, M30, M31, then M18, M24, and M19. M31 was added on 2026-11-29 and runs before M18 because every scheduled wake now costs Production compute. Phase 9 (Experience Overhaul) was added on 2026-11-18 and runs before the deployment phase because the Product Owner decided the interface must feel finished before Production acceptance resumes. Records for M0 through M23 are in `docs/ROADMAP_ARCHIVE.md`.
+The active sequence is M25, M26, M27, M28, M29, M30, M31, M32, then M31's Staging gate, M18, M24, and M19. M32 was added on 2026-12-03 at the Product Owner's request and runs while M31 waits on its Staging gate. M31 was added on 2026-11-29 and runs before M18 because every scheduled wake now costs Production compute. Phase 9 (Experience Overhaul) was added on 2026-11-18 and runs before the deployment phase because the Product Owner decided the interface must feel finished before Production acceptance resumes. Records for M0 through M23 are in `docs/ROADMAP_ARCHIVE.md`.
 
 M18 and M19 keep their identifiers so earlier Changelog entries stay valid; the sequence runs M17, M20, M21, M22, M23, M18, M24, M19. M24 was added on 2026-10-24 at the Product Owner's request and sits before M19 because it depends on the validated Service Area that M18's Search adapter work introduces. Phase 7 (Business HQ) sits between Phase 6 and the deployment phase because the Product Owner decided on 2026-10-20 that every Business HQ domain ships before Production, and on 2026-10-21 pulled Form Submissions forward from the backlog into Phase 7 as M23 for the same reason.
+
+## Phase 11 - Lead visibility
+
+Phase 11 lets an Operator see where each Lead came from without leaving the dashboard. It was added on 2026-12-03 after the Product Owner found that the Leads generated chart's tooltip gives only counts: a day showing one Good Lead and one Form does not say whether the Good Lead was the Call or the Form Submission, or which Site the Form came from.
+
+### M32 - Chart Day Leads
+
+- **Status:** In Progress
+- **Outcome:** Clicking a point on the Leads generated chart on Home or the Workspace Overview opens a dialog listing every Call and Form Submission in that period, newest first, each naming whether it is a Call or a Form, where it came from, its Workspace, and its effective Lead classification.
+- **Depends on:** M31 (deferred with only its Staging gate left)
+- **Target environment:** Staging
+- **Started:** 2026-12-03
+- **Progress (2026-12-03):** all three slices landed locally. `analytics.activity` reads a period's Calls and Form Submissions with two parallel queries under the dashboard's readable Workspace condition and calendar-date filter, and `GET /api/analytics/activity` serves it. The dialog reads its period only when opened, so Home and the Workspace Overview page budgets are unchanged. Keyboard and screen-reader users cannot open the dialog from the chart, which stays `aria-hidden` behind its visually hidden table; the same Calls remain reachable on Calls with the Started filter. M32 stays In Progress until the Product Owner accepts it on Staging.
+- **Decisions (2026-12-03):** the dialog lists every Call and Form Submission in the period, not Good Leads only, so it matches every line on the chart. A Call row shows its caller number and Call Outcome and opens Call Detail; a Form row shows the submitter's name and the Site hostname and page it was posted from. A weekly or monthly point lists its whole period within the dashboard range.
+
+#### Vertical slices
+
+1. The analytics service lists a period's Calls and Form Submissions for the dashboard scope in the scope timezone, with the same readable Workspace condition as the chart, and an authenticated route answers it.
+2. Clicking a chart point opens the dialog with a loading state, the list, an empty state, and a Retry on failure.
+3. `DESIGN.md` (Home and Workspace Overview chart), `docs/SPECIFICATION.md`, and the touched file headers describe the dialog.
+
+#### Test-first behaviors
+
+- A day's activity lists its Calls and Form Submissions newest first with each one's source, Workspace, and effective Lead classification, Lead Review first, and a Held Form Submission with none.
+- A period's activity uses the scope timezone's calendar days, so a Call just after local midnight belongs to the next day.
+- A Client Viewer's activity never includes an ungranted Workspace or another Organization, and an ungranted Workspace answers nothing.
+- Clicking a chart point opens a dialog titled with that period that lists each entry as a Call or a Form.
+
+#### Verification gate
+
+- The full verification boundary passes: complete test suite, typecheck, lint, and production build.
+- On Staging, the Product Owner clicks a day with a Form Submission on Home and sees which Site it came from.
+
+#### Exit criteria
+
+- The Product Owner accepts the dialog on Staging.
 
 ## Phase 10 - Operating cost
 
@@ -212,7 +249,8 @@ Phase 10 keeps Tracer's fixed running cost proportional to its use. It was added
 
 ### M31 - Database Wake Budget
 
-- **Status:** In Progress
+- **Status:** Deferred
+- **Deferral note:** Deferred by the Product Owner on 2026-12-03 so M32 could start; all six slices landed and only the Staging gate and the Production consumption check remain.
 - **Outcome:** Scheduled work wakes the Production database about once a day instead of about 32 times, and an Operator can sync Sites and check a Site's rankings on demand.
 - **Depends on:** M30
 - **Target environment:** Staging
