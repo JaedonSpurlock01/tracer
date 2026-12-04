@@ -24,7 +24,10 @@
  *  a job's Workspaces, window, and timezone with Lead Rate, the Call
  *  Outcome and effective Lead classification distributions, notable Good
  *  Leads by AI lead score then recency up to a limit, and a Workspace
- *  comparison only for several Workspaces of the job's Organization.
+ *  comparison only for several Workspaces of the job's Organization. A
+ *  period's activity lists its Calls and Form Submissions newest first by
+ *  the scope timezone's calendar days, with each one's source and effective
+ *  Lead classification, and never an ungranted Workspace.
  *
  * @remarks
  *  Calls, Call events, Recordings, Lead Assessments, Lead Reviews, and
@@ -80,6 +83,8 @@ const operator = actor({ organizationId: "fleet", userId: "fleet-operator", role
 const multiViewer = actor({ organizationId: "fleet", userId: "multi-viewer", role: "Client Viewer", timezone: "UTC" });
 const singleViewer = actor({ organizationId: "fleet", userId: "single-viewer", role: "Client Viewer", timezone: "UTC" });
 const dstOperator = actor({ organizationId: "dst", userId: "dst-operator", role: "Operator", timezone: "UTC" });
+const westOperator = actor({ organizationId: "lead-days", userId: "west-operator", role: "Operator", timezone: "UTC" });
+const westViewer = actor({ organizationId: "lead-days", userId: "west-viewer", role: "Client Viewer", timezone: "America/Chicago" });
 
 const analytics = (who: Actor) => createAnalytics(database!, who, { now: () => now });
 
@@ -190,6 +195,37 @@ async function seedCall(input: SeedCall): Promise<void> {
   }
 }
 
+interface SeedForm {
+  id: string;
+  workspaceId: string;
+  receivedAt: string;
+  held?: boolean;
+  review?: Classification;
+}
+
+async function seedSite(organizationId: string, workspaceId: string, hostname: string): Promise<void> {
+  await database!.query(
+    `insert into site (id, organization_id, script_name, primary_hostname, zone_id, first_seen_at, last_seen_at, created_at, updated_at)
+     values ($1, $2, $1, $3, 'zone', now(), now(), now(), now())`,
+    [`${workspaceId}-site`, organizationId, hostname],
+  );
+  await database!.query("insert into site_link (id, organization_id, site_id, workspace_id, started_at) values ($1, $2, $3, $4, now() - interval '60 days')", [
+    `${workspaceId}-link`,
+    organizationId,
+    `${workspaceId}-site`,
+    workspaceId,
+  ]);
+}
+
+async function seedForm(input: SeedForm): Promise<void> {
+  const workspace = (await database!.query<{ organization_id: string }>("select organization_id from workspace where id = $1", [input.workspaceId])).rows[0];
+  await database!.query(
+    `insert into form_submission (id, organization_id, workspace_id, site_id, site_link_id, submission_id, received_at, page, name, phone, fields, held, forward_status, review_classification, reviewed_at, created_at, updated_at)
+     values ($1, $2, $3, $4, $5, $1, $6, '/contact', 'Dana Reyes', '+12085550123', '{}', $7, $8, $9, case when $9::text is not null then now() end, now(), now())`,
+    [input.id, workspace.organization_id, input.workspaceId, `${input.workspaceId}-site`, `${input.workspaceId}-link`, input.receivedAt, input.held ?? false, input.held ? "Held" : "Sent", input.review ?? null],
+  );
+}
+
 const northCurrent: SeedCall[] = [
   { id: "north-a1", workspaceId: "north", startedAt: "2026-10-12T15:00:00Z", outcome: "Answered", forwarded: true, connectedSeconds: 41, assessment: "Good Lead" },
   { id: "north-a2", workspaceId: "north", startedAt: "2026-10-13T04:30:00Z", outcome: "Answered", forwarded: true, connectedSeconds: 67, assessment: "Good Lead", review: "Not Good Lead" },
@@ -249,7 +285,7 @@ beforeAll(async () => {
   container = await new PostgreSqlContainer("postgres:17-alpine").start();
   database = createTestDatabase(container.getConnectionUri());
   await migrateDatabase(container.getConnectionUri());
-  for (const id of ["fleet", "other", "dst"]) await seedOrganization(id);
+  for (const id of ["fleet", "other", "dst", "lead-days"]) await seedOrganization(id);
   await seedWorkspace({ organizationId: "fleet", id: "north", name: "North Plumbing", timezone: "America/Chicago", trackingNumber: "+14155550101" });
   await seedWorkspace({ organizationId: "fleet", id: "south", name: "South Dental", timezone: "UTC", trackingNumber: "+14155550102" });
   await seedWorkspace({ organizationId: "fleet", id: "east", name: "East HVAC", timezone: "America/New_York", trackingNumber: "+14155550103" });
@@ -266,6 +302,25 @@ beforeAll(async () => {
   for (const call of [...northCurrent, ...northPrior, ...southCurrent, ...eastCurrent, ...dstCalls]) await seedCall(call);
   await seedCall({ id: "north-old", workspaceId: "north", startedAt: "2026-09-01T15:00:00Z", outcome: "Answered", forwarded: true, connectedSeconds: 75, assessment: "Good Lead" });
   await seedCall({ id: "other-1", workspaceId: "other-workspace", startedAt: "2026-10-15T15:00:00Z", outcome: "Answered", forwarded: true, connectedSeconds: 33, assessment: "Good Lead" });
+  await seedWorkspace({ organizationId: "lead-days", id: "west", name: "West Roofing", timezone: "America/Chicago", trackingNumber: "+14155550111" });
+  await seedWorkspace({ organizationId: "lead-days", id: "west-hidden", name: "Hidden Gutters", timezone: "UTC", trackingNumber: "+14155550112" });
+  await seedUser("lead-days", "west-viewer", ["west"]);
+  await seedSite("lead-days", "west", "westroofing.com");
+  await seedSite("lead-days", "west-hidden", "hiddengutters.com");
+  for (const call of [
+    { id: "west-1", workspaceId: "west", startedAt: "2026-10-13T04:30:00Z", outcome: "Answered", forwarded: true, connectedSeconds: 40 },
+    { id: "west-2", workspaceId: "west", startedAt: "2026-10-13T16:00:00Z", outcome: "Answered", forwarded: true, connectedSeconds: 90, assessment: "Uncertain", review: "Good Lead" },
+    { id: "west-3", workspaceId: "west", startedAt: "2026-10-13T18:00:00Z", outcome: "Missed", forwarded: true },
+    { id: "west-4", workspaceId: "west", startedAt: "2026-10-14T03:00:00Z", outcome: "Voicemail", assessment: "Good Lead" },
+    { id: "hidden-1", workspaceId: "west-hidden", startedAt: "2026-10-13T18:30:00Z", outcome: "Answered", forwarded: true, connectedSeconds: 30 },
+  ] satisfies SeedCall[]) await seedCall(call);
+  for (const form of [
+    { id: "form-reviewed", workspaceId: "west", receivedAt: "2026-10-13T17:00:00Z", review: "Not Good Lead" },
+    { id: "form-default", workspaceId: "west", receivedAt: "2026-10-13T20:00:00Z" },
+    { id: "form-held", workspaceId: "west", receivedAt: "2026-10-14T02:00:00Z", held: true },
+    { id: "form-next-day", workspaceId: "west", receivedAt: "2026-10-14T05:30:00Z" },
+    { id: "form-hidden", workspaceId: "west-hidden", receivedAt: "2026-10-13T19:00:00Z" },
+  ] satisfies SeedForm[]) await seedForm(form);
 }, 120_000);
 
 afterAll(async () => {
@@ -567,5 +622,52 @@ describe("Report analytics", () => {
     expect(summary.trend.interval).toBe("month");
     expect(summary.kpis.totalCalls).toEqual({ value: 24, comparison: null });
     expect(summary.kpis.leadRate).toEqual({ value: 8 / 24, comparison: null });
+  });
+});
+
+describe("Period activity", () => {
+  const oct13 = { from: "2026-10-13", to: "2026-10-13" };
+  const summary = (entries: { kind: string; id: string; classification: string | null }[]) => entries.map((entry) => [entry.kind, entry.id, entry.classification]);
+
+  it("lists a day's Calls and Form Submissions newest first in the Workspace timezone with each one's effective Lead classification", async () => {
+    const activity = await analytics(westOperator).activity({ workspaceId: "west", ...oct13 });
+    expect(activity?.timeZone).toBe("America/Chicago");
+    expect(summary(activity!.entries)).toEqual([
+      ["Call", "west-4", "Good Lead"],
+      ["Form", "form-held", null],
+      ["Form", "form-default", "Good Lead"],
+      ["Call", "west-3", null],
+      ["Form", "form-reviewed", "Not Good Lead"],
+      ["Call", "west-2", "Good Lead"],
+    ]);
+  });
+
+  it("names where each entry came from: the caller and Call Outcome for a Call, the submitter, Site hostname, and page for a Form", async () => {
+    const entries = (await analytics(westOperator).activity({ workspaceId: "west", ...oct13 }))!.entries;
+    expect(entries.find((entry) => entry.id === "west-3")).toEqual({
+      kind: "Call",
+      id: "west-3",
+      workspace: { id: "west", name: "West Roofing" },
+      at: "2026-10-13T18:00:00.000Z",
+      callerNumber: "+13125550142",
+      outcome: "Missed",
+      classification: null,
+    });
+    expect(entries.find((entry) => entry.id === "form-default")).toEqual({
+      kind: "Form",
+      id: "form-default",
+      workspace: { id: "west", name: "West Roofing" },
+      at: "2026-10-13T20:00:00.000Z",
+      name: "Dana Reyes",
+      hostname: "westroofing.com",
+      page: "/contact",
+      classification: "Good Lead",
+    });
+  });
+
+  it("never lists an ungranted Workspace for a Client Viewer and answers nothing for one asked by id", async () => {
+    const activity = await analytics(westViewer).activity(oct13);
+    expect(activity!.entries.map((entry) => entry.id)).toEqual(["west-4", "form-held", "form-default", "west-3", "form-reviewed", "west-2"]);
+    expect(await analytics(westViewer).activity({ workspaceId: "west-hidden", ...oct13 })).toBeNull();
   });
 });

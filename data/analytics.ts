@@ -21,7 +21,10 @@
  *  percentage points, null when either rate is absent, so a view shows a
  *  dash. Trend points count Total Calls, Answered Calls,
  *  Good Leads (Calls and Form Submissions together), and Form Submissions
- *  per zero-filled bucket. Workspace performance lists Total
+ *  per zero-filled bucket. A period's activity lists its Calls and Form
+ *  Submissions newest first, at most 500, each with where it came from and
+ *  its effective Lead classification (a Held Form Submission has none),
+ *  for the chart's period dialog. Workspace performance lists Total
  *  Calls, Answer Rate, Good Leads, and Lead Rate (Good Leads over Total
  *  Calls) per readable Workspace, Total Calls descending, and is withheld
  *  entirely unless the actor reads more than one Workspace. The Workspaces
@@ -176,8 +179,18 @@ export interface WorkspaceRoutingHealth {
   webhook: WebhookHealth;
 }
 
+export type AnalyticsActivityEntry =
+  | { kind: "Call"; id: string; workspace: { id: string; name: string }; at: string; callerNumber: string | null; outcome: OutcomeKind | null; classification: LeadClassification | null }
+  | { kind: "Form"; id: string; workspace: { id: string; name: string }; at: string; name: string; hostname: string; page: string | null; classification: LeadClassification | null };
+
+export interface AnalyticsActivity {
+  timeZone: string;
+  entries: AnalyticsActivityEntry[];
+}
+
 export interface Analytics {
   summary(query: AnalyticsQuery): Promise<AnalyticsSummary | null>;
+  activity(query: AnalyticsWindow & { workspaceId?: string }): Promise<AnalyticsActivity | null>;
   workspaceListStats(workspaceIds: string[]): Promise<Record<string, WorkspaceListStats>>;
   routingHealth(workspaceId: string): Promise<WorkspaceRoutingHealth | null>;
 }
@@ -195,6 +208,8 @@ const aggregateColumns = `count(*)::int as total_calls,
 type AggregateRow = { total_calls: number; forwarded_calls: number; answered_forwarded_calls: number; good_leads: number; good_lead_forms: number; average_connected_seconds: number | null };
 
 const recentWindowDays = 30;
+const activityLimit = 500;
+const formClassificationSql = "case when fs.review_classification is not null then fs.review_classification when fs.held then null else 'Good Lead' end";
 
 function ratio(numerator: number, denominator: number): number | null {
   return denominator === 0 ? null : numerator / denominator;
@@ -470,6 +485,58 @@ export function createAnalytics(database: Database, actor: Actor, options: { now
         trend: { interval, points: trendResult.points },
         workspacePerformance: performance,
       };
+    },
+    async activity(query) {
+      const workspace = query.workspaceId === undefined ? null : await workspaces.find(query.workspaceId);
+      if (query.workspaceId !== undefined && !workspace) return null;
+      const workspaceId = workspace?.id ?? null;
+      const timeZone = workspace?.reportingTimezone ?? actor.timezone;
+      const window = { from: query.from, to: query.to };
+      const callValues: unknown[] = [];
+      const callWhere = scopeConditions(readableScope, callValues, workspaceId, window, timeZone);
+      const formValues: unknown[] = [];
+      const formWhere = formConditions(readableScope, formValues, workspaceId, window, timeZone, false);
+      const [calls, forms] = await Promise.all([
+        database.query<{ id: string; workspace_id: string; workspace_name: string; started_at: Date; caller_number: string | null; outcome: OutcomeKind | null; classification: LeadClassification | null }>(
+          `select c.id, c.workspace_id, w.name as workspace_name, c.started_at, c.caller_number, c.outcome, ${effectiveClassificationSql} as classification
+             from ${callSource}
+            where ${callWhere}
+            order by c.started_at desc, c.id desc
+            limit ${activityLimit}`,
+          callValues,
+        ),
+        database.query<{ id: string; workspace_id: string; workspace_name: string; received_at: Date; name: string; hostname: string; page: string | null; classification: LeadClassification | null }>(
+          `select fs.id, fs.workspace_id, w.name as workspace_name, fs.received_at, fs.name, s.primary_hostname as hostname, fs.page, ${formClassificationSql} as classification
+             from ${formSubmissionSource} join site s on s.id = fs.site_id and s.organization_id = fs.organization_id
+            where ${formWhere}
+            order by fs.received_at desc, fs.id desc
+            limit ${activityLimit}`,
+          formValues,
+        ),
+      ]);
+      const entries: AnalyticsActivityEntry[] = [
+        ...calls.rows.map((row): AnalyticsActivityEntry => ({
+          kind: "Call",
+          id: row.id,
+          workspace: { id: row.workspace_id, name: row.workspace_name },
+          at: row.started_at.toISOString(),
+          callerNumber: row.caller_number,
+          outcome: row.outcome,
+          classification: row.classification,
+        })),
+        ...forms.rows.map((row): AnalyticsActivityEntry => ({
+          kind: "Form",
+          id: row.id,
+          workspace: { id: row.workspace_id, name: row.workspace_name },
+          at: row.received_at.toISOString(),
+          name: row.name,
+          hostname: row.hostname,
+          page: row.page,
+          classification: row.classification,
+        })),
+      ];
+      entries.sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? 1 : -1));
+      return { timeZone, entries: entries.slice(0, activityLimit) };
     },
     workspaceListStats,
     async routingHealth(workspaceId) {

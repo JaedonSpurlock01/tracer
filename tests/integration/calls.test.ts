@@ -17,7 +17,9 @@
  *  and whether an unfiltered scope has any Calls. Advanced condition
  *  trees are checked for Or across Call Outcomes in a group, nested
  *  And and Or, their And with the flat filters, Or never reaching an
- *  ungranted Workspace, and the depth and size bounds.
+ *  ungranted Workspace, and the depth and size bounds. The chart's period
+ *  activity route answers the same readable Calls, privately, and refuses
+ *  an unauthenticated read, an ungranted Workspace, and malformed dates.
  *
  * @remarks
  *  Calls, Recordings, Lead Assessments, and Lead Reviews are seeded
@@ -28,6 +30,7 @@
  * @see
  *  data/calls.ts
  *  data/calls-handler.ts
+ *  data/analytics-handler.ts
  *  data/workspace-authorization.ts
  *
  * @author Jaedon Spurlock
@@ -39,6 +42,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDatabase } from "./test-database";
 
 import type { OpenedDatabase } from "@/data/database";
+import { createAnalyticsHandler } from "@/data/analytics-handler";
 import { requireActiveActor } from "@/data/authorization";
 import { bootstrapInitialOperator } from "@/data/bootstrap-initial-operator";
 import { generateInitialCallFlow } from "@/data/call-flow";
@@ -119,6 +123,11 @@ interface ListedCalls {
 async function listCalls(cookie: string, query = "") {
   const response = await createCallsHandler({ auth: auth(), database: database! })(new Request(`http://localhost:3000/api/calls${query}`, { headers: { cookie } }));
   return { response, body: (await response.json()) as ListedCalls & { error?: string } };
+}
+
+async function readActivity(cookie: string, query: string) {
+  const response = await createAnalyticsHandler({ auth: auth(), database: database! })(new Request(`http://localhost:3000/api/analytics/activity?${query}`, { headers: { cookie } }));
+  return { response, body: (await response.json()) as { timeZone: string; entries: { kind: string; id: string }[]; error?: string } };
 }
 
 const graph = generateInitialCallFlow({
@@ -659,5 +668,38 @@ describe.sequential("Call Detail previous and next Call", () => {
     expect(await calls.neighbors(query(), "ungranted-call")).toEqual({ previous: null, next: null });
     expect(await calls.neighbors({ ...query(), workspaceId: "ungranted-active" }, "ungranted-call")).toBeNull();
     expect(await calls.neighbors(query("workspace=ungranted-active"), "assessed-call")).toEqual({ previous: null, next: null });
+  });
+});
+
+describe.sequential("chart period activity route", () => {
+  const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+  const period = () => `from=${day(-2)}&to=${day(1)}`;
+
+  it("answers a Client Viewer the period's Calls from granted Workspaces only, privately, in the Client Viewer's timezone", async () => {
+    const { response, body } = await readActivity(clientCookie, period());
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(body.timeZone).toBe("America/Denver");
+    const ids = body.entries.map((entry) => entry.id);
+    expect(body.entries.slice(0, 4).map((entry) => [entry.kind, entry.id])).toEqual([
+      ["Call", "in-progress-call"],
+      ["Call", "assessed-call"],
+      ["Call", "reviewed-call"],
+      ["Call", "voicemail-call"],
+    ]);
+    expect(ids).not.toContain("ungranted-call");
+    expect(ids).not.toContain("other-organization-call");
+  });
+
+  it("refuses an unauthenticated read, an ungranted Workspace with Not Found, and malformed dates with Bad Request", async () => {
+    expect((await readActivity("", period())).response.status).toBe(401);
+    const ungranted = await readActivity(clientCookie, `${period()}&workspaceId=ungranted-active`);
+    expect(ungranted.response.status).toBe(404);
+    expect(ungranted.body).toEqual({ error: "not_found" });
+    for (const query of ["from=2026-13-01&to=2026-13-02", `from=${day(1)}&to=${day(-2)}`, "to=2026-10-13"]) {
+      const invalid = await readActivity(operatorCookie, query);
+      expect(invalid.response.status).toBe(400);
+      expect(invalid.body).toEqual({ error: "invalid_input" });
+    }
   });
 });
